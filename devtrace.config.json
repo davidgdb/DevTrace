@@ -1,0 +1,7 @@
+{
+  "storageDir": ".devtrace",
+  "testCommand": null,
+  "chatLogPath": null,
+  "autoGitIgnore": true,
+  "runTestsAsync": true
+}

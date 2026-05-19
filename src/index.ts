@@ -1,0 +1,333 @@
+#!/usr/bin/env node
+import { execSync } from 'child_process';
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import { AIDetector } from './detector';
+import { GitTracker } from './git';
+import { HookManager } from './hooks';
+import { IgnoreFilter } from './ignore';
+import { MetricsClassifier } from './metrics';
+import { ReportGenerator } from './reporter';
+import { StorageManager } from './storage';
+import { TestRunner } from './test_runner';
+import { CliHelper } from './cli';
+import { ConfigManager, DEFAULT_CONFIG } from './config';
+import { ChatLogParser } from './chat';
+import { TraceSession } from './types';
+import { MetricsAnalyzer } from './analyzer';
+
+async function run() {
+  const args = process.argv.slice(2);
+  const command = args[0] || 'status';
+
+  switch (command) {
+    case 'init': {
+      console.log('\n🚀 Initializing DevTrace-AI Empirical Logging Framework...');
+      const cwd = process.cwd();
+      
+      // Save configuration
+      ConfigManager.saveConfig(DEFAULT_CONFIG, cwd);
+      console.log(`✅ Configuration saved to: devtrace.config.json`);
+
+      // Create storage directory
+      const config = ConfigManager.loadConfig(cwd);
+      const storageDir = path.join(cwd, config.storageDir);
+      if (!fs.existsSync(storageDir)) {
+        fs.mkdirSync(storageDir, { recursive: true });
+      }
+
+      // Install Hook
+      try {
+        const hookPath = HookManager.installHook(cwd);
+        console.log(`✅ Git post-commit hook successfully installed at: ${hookPath}`);
+      } catch (err) {
+        console.error(`❌ Failed to install git hook: ${(err as Error).message}`);
+        process.exit(1);
+      }
+
+      console.log('\n🎉 Setup complete! DevTrace-AI will now automatically record metadata on every commit in the background.');
+      break;
+    }
+
+    case 'post-commit': {
+      // Automatic execution triggered by git hook
+      const cwd = process.cwd();
+      const currentCommit = GitTracker.resolveRef('HEAD', cwd);
+      if (!currentCommit) {
+        process.exit(0);
+      }
+
+      // Resolve parent commit (use empty tree if initial commit)
+      const parentCommit = GitTracker.resolveRef('HEAD~1', cwd) || '4b825dc642cb6eb9a001e5408d69288fbee4904f';
+      
+      // Get raw diff
+      const rawDiff = GitTracker.getDiff(parentCommit, currentCommit, cwd);
+      
+      // Filter out ignored files
+      const ignoreFilter = new IgnoreFilter(cwd);
+      const filteredFiles = rawDiff.files.filter(f => !ignoreFilter.shouldIgnore(f.path));
+
+      // If no code files changed, skip logging to avoid database spam
+      if (filteredFiles.length === 0) {
+        process.exit(0);
+      }
+
+      const totalInsertions = filteredFiles.reduce((sum, f) => sum + f.insertions, 0);
+      const totalDeletions = filteredFiles.reduce((sum, f) => sum + f.deletions, 0);
+      const filteredDiff = {
+        filesChanged: filteredFiles.length,
+        totalInsertions,
+        totalDeletions,
+        netLines: totalInsertions - totalDeletions,
+        files: filteredFiles
+      };
+
+      // Run tests
+      const testResult = TestRunner.runTests(cwd);
+
+      // Detect AI presence and change classification
+      const aiDetection = AIDetector.detect(currentCommit, filteredDiff, cwd);
+      const classification = MetricsClassifier.classify(filteredDiff);
+
+      // Attempt auto-parsing of chat/prompt histories
+      let autoPromptText = '';
+      if (aiDetection.tool === 'claude-code') {
+        const claudeChat = ChatLogParser.parseLatestClaudeCode();
+        if (claudeChat) autoPromptText = claudeChat.promptText;
+      } else if (aiDetection.tool === 'cursor') {
+        const cursorChat = ChatLogParser.parseLatestCursorChat();
+        if (cursorChat) autoPromptText = cursorChat.promptText;
+      }
+
+      const session: TraceSession = {
+        id: crypto.randomUUID(),
+        version: 1,
+        timestamp: new Date().toISOString(),
+        commitHash: currentCommit,
+        parentCommitHash: parentCommit,
+        captureMode: 'auto-hook',
+        aiTool: aiDetection.tool,
+        aiToolConfidence: aiDetection.confidence,
+        branchName: GitTracker.getCurrentBranch(cwd),
+        treeHashBefore: GitTracker.getTreeHash(parentCommit, cwd),
+        treeHashAfter: GitTracker.getTreeHash(currentCommit, cwd),
+        diff: filteredDiff,
+        changeType: classification.changeType,
+        changeTypeConfidence: classification.confidence,
+        testResult,
+        annotation: autoPromptText ? { promptText: autoPromptText } : undefined
+      };
+
+      StorageManager.appendSession(session, cwd);
+
+      // Regenerate reports
+      const sessions = await StorageManager.loadSessions(cwd);
+      const stats = MetricsAnalyzer.analyze(sessions);
+      ReportGenerator.generateReport(stats, sessions, cwd);
+      break;
+    }
+
+    case 'annotate': {
+      const cwd = process.cwd();
+      const sessions = await StorageManager.loadSessions(cwd);
+      if (sessions.length === 0) {
+        console.log('❌ No traced sessions found. Make some commits first!');
+        process.exit(1);
+      }
+
+      // Default to last session
+      const lastSession = sessions[sessions.length - 1];
+      console.log(`\n================ Annotating Last Session ================`);
+      console.log(`Commit:  ${lastSession.commitHash.substring(0, 8)} [${lastSession.branchName}]`);
+      console.log(`Files:   ${lastSession.diff.filesChanged} files changed (+${lastSession.diff.totalInsertions}/-${lastSession.diff.totalDeletions})`);
+      console.log(`AI Tool: ${lastSession.aiTool} (Confidence: ${(lastSession.aiToolConfidence * 100).toFixed(0)}%)`);
+      console.log(`Type:    ${lastSession.changeType}`);
+
+      const choice = await CliHelper.askChoice('What would you like to annotate?', [
+        'Add qualitative Likert ratings & Prompt details',
+        'Upload manual Chat logs/prompts from file',
+        'Mark this session as human-only (correct AI detection error)',
+        'Exit'
+      ]);
+
+      if (choice === 1) {
+        const correctness = await CliHelper.askLikert('Rate correctness of AI generated code', '1=Totally incorrect, 5=Flawless execution');
+        const completeness = await CliHelper.askLikert('Rate completeness of changes', '1=Placeholder code/missing functions, 5=Fully complete implementation');
+        const effort = await CliHelper.askLikert('Rate implementation/integration effort', '1=Required a full rewrite, 5=Integrated with zero modifications');
+        const promptText = await CliHelper.askQuestion('\nEnter the prompt payload passed to the AI:\n> ');
+        const notes = await CliHelper.askQuestion('\nAdd qualitative notes/observations (e.g. logic hallucinations):\n> ');
+
+        lastSession.annotation = {
+          promptText: promptText || lastSession.annotation?.promptText,
+          correctness,
+          completeness,
+          effortToIntegrate: effort,
+          notes: notes || undefined
+        };
+      } else if (choice === 2) {
+        const filePath = await CliHelper.askQuestion('\nEnter the path to the chat log file (.json or text):\n> ');
+        const parsed = ChatLogParser.parseUserFile(path.resolve(filePath));
+        if (parsed) {
+          lastSession.annotation = {
+            ...lastSession.annotation,
+            promptText: parsed.promptText,
+            chatLogFile: filePath
+          };
+          console.log('✅ Chat log details parsed and linked successfully.');
+        } else {
+          console.log('❌ Failed to parse or locate log file.');
+        }
+      } else if (choice === 3) {
+        lastSession.aiTool = 'none';
+        lastSession.aiToolConfidence = 1.0;
+        console.log('✅ Updated session to human-only.');
+      } else {
+        CliHelper.closeInterface();
+        process.exit(0);
+      }
+
+      StorageManager.saveAllSessions(sessions, cwd);
+      
+      // Regenerate reports
+      const stats = MetricsAnalyzer.analyze(sessions);
+      ReportGenerator.generateReport(stats, sessions, cwd);
+
+      console.log('\n✅ Annotations saved! Telemetry log DEVTRACE_LOG.md updated.');
+      CliHelper.closeInterface();
+      break;
+    }
+
+    case 'report': {
+      const cwd = process.cwd();
+      const sessions = await StorageManager.loadSessions(cwd);
+      const stats = MetricsAnalyzer.analyze(sessions);
+      const reportFile = ReportGenerator.generateReport(stats, sessions, cwd);
+      console.log(`✅ Telemetry report compiled: ${reportFile}`);
+      break;
+    }
+
+    case 'export': {
+      const cwd = process.cwd();
+      const csvPath = await StorageManager.exportToCsv(cwd);
+      console.log(`✅ Successfully exported telemetry dataset to CSV: ${csvPath}`);
+      break;
+    }
+
+    case 'churn': {
+      const cwd = process.cwd();
+      console.log('\n📊 Analyzing longitudinal code survival rate (git blame)...');
+      
+      const sessions = await StorageManager.loadSessions(cwd);
+      let updatedCount = 0;
+
+      for (const s of sessions) {
+        // Only run churn logic for commits that had insertions and are in git history
+        if (s.diff.totalInsertions === 0 || s.aiTool === 'none') {
+          continue;
+        }
+
+        let linesSurvival = 0;
+        let filesProcessed = 0;
+
+        for (const file of s.diff.files) {
+          if (file.isBinary) continue;
+          
+          const filePath = path.join(cwd, file.path);
+          if (!fs.existsSync(filePath)) {
+            // File was deleted entirely in a later commit
+            continue;
+          }
+
+          try {
+            // Git blame output details who last touched every single line
+            const blameOutput = execSync(`git blame --porcelain "${file.path}"`, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+            
+            // Count lines originating from our commitHash
+            const lines = blameOutput.split('\n');
+            let matchingLines = 0;
+            
+            for (const line of lines) {
+              if (line.startsWith(s.commitHash)) {
+                matchingLines++;
+              }
+            }
+
+            linesSurvival += matchingLines;
+            filesProcessed++;
+          } catch {
+            // Safe fallback if git blame fails
+          }
+        }
+
+        const survivalRate = s.diff.totalInsertions > 0 
+          ? parseFloat(Math.min(1.0, linesSurvival / s.diff.totalInsertions).toFixed(2))
+          : 1.0;
+
+        s.churn = {
+          modifiedWithin1Day: survivalRate < 0.9, // Heuristic: prompt edits usually happen quickly
+          modifiedWithin7Days: survivalRate < 0.7,
+          modifiedWithin30Days: survivalRate < 0.5,
+          linesReverted: Math.max(0, s.diff.totalInsertions - linesSurvival),
+          survivalRate
+        };
+        updatedCount++;
+      }
+
+      StorageManager.saveAllSessions(sessions, cwd);
+      
+      // Regenerate reports
+      const stats = MetricsAnalyzer.analyze(sessions);
+      ReportGenerator.generateReport(stats, sessions, cwd);
+
+      console.log(`✅ Code churn statistics calculated for ${updatedCount} sessions.`);
+      break;
+    }
+
+    case 'uninstall': {
+      const cwd = process.cwd();
+      const success = HookManager.uninstallHook(cwd);
+      if (success) {
+        console.log('✅ Post-commit git hook removed successfully.');
+      } else {
+        console.log('ℹ️ No DevTrace-AI hook detected in this repository.');
+      }
+      break;
+    }
+
+    case 'status':
+    default: {
+      const cwd = process.cwd();
+      const config = ConfigManager.loadConfig(cwd);
+      const jsonlPath = StorageManager.getJsonlPath(cwd);
+      const sessions = await StorageManager.loadSessions(cwd);
+
+      console.log('\n==== DevTrace-AI Telemetry Status ====');
+      console.log(`Project Directory:  ${cwd}`);
+      console.log(`Storage Directory:  ${config.storageDir}`);
+      console.log(`Git Hook Mode:      ${config.runTestsAsync ? 'Asynchronous (Background)' : 'Synchronous'}`);
+      console.log(`Traced Sessions:    ${sessions.length}`);
+      
+      const hookPath = path.join(cwd, '.git', 'hooks', 'post-commit');
+      const hookActive = fs.existsSync(hookPath) && fs.readFileSync(hookPath, 'utf8').includes('DEVTRACE-AI');
+      console.log(`Git Hook Installed: ${hookActive ? '✅ Active' : '❌ Inactive'}`);
+
+      if (sessions.length > 0) {
+        console.log(`\nLast Session Commit: ${sessions[sessions.length - 1].commitHash.substring(0, 8)}`);
+      }
+      
+      console.log('\nAvailable Subcommands:');
+      console.log('  init       Install hook and default config');
+      console.log('  annotate   Rate and annotate the last session');
+      console.log('  report     Force rebuild the DEVTRACE_LOG.md report');
+      console.log('  churn      Retroactively analyze code survival rates');
+      console.log('  export     Compile session data to CSV');
+      console.log('  uninstall  Remove post-commit hook');
+      break;
+    }
+  }
+}
+
+run().catch(err => {
+  console.error(`❌ Unexpected execution error: ${(err as Error).message}`);
+});
