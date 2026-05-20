@@ -117,9 +117,6 @@ export class ChatLogParser {
     const tempWalPath = `${tempDbPath}-wal`;
     const tempShmPath = `${tempDbPath}-shm`;
 
-    const walPath = `${dbPath}-wal`;
-    const shmPath = `${dbPath}-shm`;
-
     let chatState: any = null;
 
     try {

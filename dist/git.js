@@ -53,6 +53,18 @@ class GitTracker {
         }
     }
     /**
+     * Resolves the top-level repository root directory.
+     * Falls back to cwd if not inside a git repository.
+     */
+    static getRepositoryRoot(cwd = process.cwd()) {
+        try {
+            return this.runGitCommand(['rev-parse', '--show-toplevel'], cwd);
+        }
+        catch {
+            return cwd;
+        }
+    }
+    /**
      * Resolves empty tree hash dynamically using `git hash-object --stdin`.
      * Works on both SHA-1 and SHA-256 repositories and is fully cross-platform.
      */

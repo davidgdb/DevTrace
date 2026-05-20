@@ -52,11 +52,23 @@ const chat_1 = require("./chat");
 const analyzer_1 = require("./analyzer");
 async function run() {
     const args = process.argv.slice(2);
-    const command = args[0] || 'status';
+    let command = args[0] || 'status';
+    // Handle 'hook' subcommand alias as documented in the README
+    if (command === 'hook') {
+        const sub = args[1];
+        if (sub === 'install') {
+            command = 'init';
+        }
+        else if (sub === 'uninstall') {
+            command = 'uninstall';
+        }
+    }
+    // Resolve target workspace (repository root) to support execution from subdirectories
+    const rawCwd = process.cwd();
+    const cwd = git_1.GitTracker.getRepositoryRoot(rawCwd);
     switch (command) {
         case 'init': {
             console.log('\n🚀 Initializing DevTrace-AI Empirical Logging Framework...');
-            const cwd = process.cwd();
             // Save configuration
             config_1.ConfigManager.saveConfig(config_1.DEFAULT_CONFIG, cwd);
             console.log(`✅ Configuration saved to: devtrace.config.json`);
@@ -80,7 +92,6 @@ async function run() {
         }
         case 'post-commit': {
             // Automatic execution triggered by git hook
-            const cwd = process.cwd();
             const currentCommit = git_1.GitTracker.resolveRef('HEAD', cwd);
             if (!currentCommit) {
                 process.exit(0);
@@ -168,7 +179,6 @@ async function run() {
             break;
         }
         case 'annotate': {
-            const cwd = process.cwd();
             const sessions = await storage_1.StorageManager.loadSessions(cwd);
             if (sessions.length === 0) {
                 console.log('❌ No traced sessions found. Make some commits first!');
@@ -284,7 +294,6 @@ async function run() {
             break;
         }
         case 'report': {
-            const cwd = process.cwd();
             const sessions = await storage_1.StorageManager.loadSessions(cwd);
             const stats = analyzer_1.MetricsAnalyzer.analyze(sessions);
             const reportFile = reporter_1.ReportGenerator.generateReport(stats, sessions, cwd);
@@ -292,13 +301,11 @@ async function run() {
             break;
         }
         case 'export': {
-            const cwd = process.cwd();
             const csvPath = await storage_1.StorageManager.exportToCsv(cwd);
             console.log(`✅ Successfully exported telemetry dataset to CSV: ${csvPath}`);
             break;
         }
         case 'churn': {
-            const cwd = process.cwd();
             console.log('\n📊 Analyzing longitudinal code survival rate (git blame)...');
             const sessions = await storage_1.StorageManager.loadSessions(cwd);
             let updatedCount = 0;
@@ -356,19 +363,16 @@ async function run() {
             break;
         }
         case 'trust': {
-            const cwd = process.cwd();
             config_1.GlobalConfigManager.trustWorkspace(cwd);
             console.log(`✅ Trusted this workspace. Custom test commands are now allowed to run.`);
             break;
         }
         case 'untrust': {
-            const cwd = process.cwd();
             config_1.GlobalConfigManager.untrustWorkspace(cwd);
             console.log(`✅ Untrusted this workspace. Custom test commands are now blocked from executing.`);
             break;
         }
         case 'uninstall': {
-            const cwd = process.cwd();
             const success = hooks_1.HookManager.uninstallHook(cwd);
             if (success) {
                 console.log('✅ Post-commit git hook removed successfully.');
@@ -380,7 +384,6 @@ async function run() {
         }
         case 'status':
         default: {
-            const cwd = process.cwd();
             const config = config_1.ConfigManager.loadConfig(cwd);
             const jsonlPath = storage_1.StorageManager.getJsonlPath(cwd);
             const sessions = await storage_1.StorageManager.loadSessions(cwd);

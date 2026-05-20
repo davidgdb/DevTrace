@@ -6,7 +6,11 @@ def load_sessions_jsonl(storage_dir=".devtrace"):
     """
     Loads DevTrace-AI sessions from the sessions.jsonl database into a pandas DataFrame.
     """
-    jsonl_path = os.path.join(storage_dir, "sessions.jsonl")
+    if os.path.isfile(storage_dir):
+        jsonl_path = storage_dir
+    else:
+        jsonl_path = os.path.join(storage_dir, "sessions.jsonl")
+
     if not os.path.exists(jsonl_path):
         raise FileNotFoundError(f"DevTrace database not found at: {jsonl_path}")
 
@@ -60,6 +64,8 @@ def load_sessions_jsonl(storage_dir=".devtrace"):
                 
     df = pd.DataFrame(records)
     return df
+# Alias for backwards compatibility / alternate naming
+load_devtrace_data = load_sessions_jsonl
 
 if __name__ == "__main__":
     import sys

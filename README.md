@@ -128,15 +128,15 @@ node dist/index.js export
 ## 📊 Academic Research Integration
 
 ### Data Science Load Script (Pandas)
-Academic researchers can import the generated CSV dataset directly into a Pandas DataFrame using the provided Python utility script:
+Academic researchers can import the generated JSONL database directly into a Pandas DataFrame using the provided Python utility script:
 
 ```python
 # Location: scripts/load_devtrace.py
 import pandas as pd
-from scripts.load_devtrace import load_devtrace_data
+from scripts.load_devtrace import load_sessions_jsonl
 
-# Load and automatically flatten nested data columns
-df = load_devtrace_data(".devtrace/sessions.csv")
+# Load and automatically flatten nested data columns from the database directory
+df = load_sessions_jsonl(".devtrace")
 print(df.head())
 ```
 
@@ -164,6 +164,10 @@ print(df.head())
 * **Cooperative Lock Recovery**: Under concurrent write conditions, if a lock file is abandoned (e.g. process termination), DevTrace checks the holding process's PID. If the process is dead, the stale lock is automatically purged. To avoid TOCTOU races, lock files that are empty but modified within a 5-second window are protected to allow the writer process to write its PID.
 * **Detached Subshell Execution**: Background hooks run via `(...) > /dev/null 2>&1 </dev/null &`. This redirects all file descriptors, ensuring Git client commands finish instantly without hanging on open stdout/stderr streams.
 * **Sanitized CSV Outputs**: To prevent CSV formula injection attacks (e.g., executing shell scripts through spreadsheet formulas), DevTrace automatically prepends a single quote `'` to any string field starting with `=, +, -, @` before generating the CSV dataset.
+* **macOS GUI Git Clients Warning**: Git GUI clients (VS Code, GitKraken, Sourcetree) do not run in interactive shells, meaning node managers like `nvm` or `fnm` are not on their `$PATH`. Because the post-commit hook redirects standard error to `/dev/null`, the hook will fail silently if `node` is not in the GUI's path. To resolve this, symlink your node binary to a standard system path:
+  ```bash
+  sudo ln -s $(which node) /usr/local/bin/node
+  ```
 
 ---
 

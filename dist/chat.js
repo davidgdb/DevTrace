@@ -137,8 +137,6 @@ class ChatLogParser {
         const tempDbPath = path.join(os.tmpdir(), `${uniqueId}.vscdb`);
         const tempWalPath = `${tempDbPath}-wal`;
         const tempShmPath = `${tempDbPath}-shm`;
-        const walPath = `${dbPath}-wal`;
-        const shmPath = `${dbPath}-shm`;
         let chatState = null;
         try {
             // 1. Snapshot the database. Try executing sqlite3 CLI tool backup command first for atomic consistency.
