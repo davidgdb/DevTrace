@@ -94,5 +94,20 @@ class CliHelper {
             console.log('Invalid input. Please enter a score from 1 to 5.');
         }
     }
+    /**
+     * Prompts the user for task complexity.
+     */
+    static async askComplexity() {
+        const choice = await this.askChoice('Rate Task Complexity:', [
+            'Low (simple bugfixes, refactorings, documentation changes)',
+            'Medium (standard features, styling changes, unit test suites)',
+            'High (large architectural adjustments, complex algorithms)'
+        ]);
+        if (choice === 1)
+            return 'low';
+        if (choice === 2)
+            return 'medium';
+        return 'high';
+    }
 }
 exports.CliHelper = CliHelper;

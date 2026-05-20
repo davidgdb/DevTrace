@@ -1,2 +1,6 @@
 # DevTrace dataset directory
 .devtrace/
+node_modules/
+dist/
+.idea/
+*.log

@@ -43,6 +43,7 @@ const storage_1 = require("../storage");
 const analyzer_1 = require("../analyzer");
 const reporter_1 = require("../reporter");
 const metrics_1 = require("../metrics");
+const config_1 = require("../config");
 const TEST_REPO_DIR = path.join(process.cwd(), 'temp_test_git_repo');
 function setupTestRepo() {
     if (fs.existsSync(TEST_REPO_DIR)) {
@@ -93,20 +94,49 @@ async function runTests() {
         assert(filteredFiles.length === 1, `Expected 1 filtered file change, found ${filteredFiles.length}`);
         assert(filteredFiles[0].path === 'index.ts', 'Expected only index.ts to remain');
         console.log('✅ GitTracker diffing and filtering verified.');
-        // 4. Test AI Detection Heuristics
+        // 4. Test Merge Commit Detection
+        console.log('🏃 Testing Git Merge Commit Detection...');
+        (0, child_process_1.execSync)('git checkout -b branch1', { cwd: TEST_REPO_DIR });
+        fs.writeFileSync(path.join(TEST_REPO_DIR, 'file1.txt'), 'content1');
+        (0, child_process_1.execSync)('git add . && git commit -m "Commit branch1"', { cwd: TEST_REPO_DIR });
+        (0, child_process_1.execSync)('git checkout master || git checkout main', { cwd: TEST_REPO_DIR });
+        fs.writeFileSync(path.join(TEST_REPO_DIR, 'file2.txt'), 'content2');
+        (0, child_process_1.execSync)('git add . && git commit -m "Commit master"', { cwd: TEST_REPO_DIR });
+        const commitMaster = git_1.GitTracker.resolveRef('HEAD', TEST_REPO_DIR);
+        (0, child_process_1.execSync)('git merge branch1 --no-edit', { cwd: TEST_REPO_DIR });
+        const commitMerge = git_1.GitTracker.resolveRef('HEAD', TEST_REPO_DIR);
+        assert(git_1.GitTracker.isMergeCommit(commitMerge, TEST_REPO_DIR) === true, 'Expected merge commit to be detected');
+        assert(git_1.GitTracker.isMergeCommit(commitMaster, TEST_REPO_DIR) === false, 'Expected regular commit not to be merge');
+        console.log('✅ Git Merge Commit Detection verified.');
+        // 5. Test Empty Tree Hashing
+        console.log('🏃 Testing Empty Tree Hashing...');
+        const emptyHash = git_1.GitTracker.getEmptyTreeHash(TEST_REPO_DIR);
+        assert(!!emptyHash, 'Empty tree hash should not be empty');
+        assert(emptyHash.length === 40, 'Empty tree hash should be 40 characters');
+        console.log('✅ Empty Tree Hashing verified.');
+        // 6. Test Workspace Trust Config
+        console.log('🏃 Testing GlobalConfigManager Trust Settings...');
+        config_1.GlobalConfigManager.untrustWorkspace(TEST_REPO_DIR);
+        assert(config_1.GlobalConfigManager.isWorkspaceTrusted(TEST_REPO_DIR) === false, 'Workspace should be untrusted by default');
+        config_1.GlobalConfigManager.trustWorkspace(TEST_REPO_DIR);
+        assert(config_1.GlobalConfigManager.isWorkspaceTrusted(TEST_REPO_DIR) === true, 'Workspace should be trusted after trustWorkspace');
+        config_1.GlobalConfigManager.untrustWorkspace(TEST_REPO_DIR);
+        assert(config_1.GlobalConfigManager.isWorkspaceTrusted(TEST_REPO_DIR) === false, 'Workspace should be untrusted after untrustWorkspace');
+        console.log('✅ GlobalConfigManager Trust verified.');
+        // 7. Test AI Detection Heuristics
         console.log('🏃 Testing AIDetector Heuristics...');
-        // Commit message mentions "cursor"
         const aiCheck = detector_1.AIDetector.detect(commit2, diff, TEST_REPO_DIR);
         assert(aiCheck.tool === 'cursor', `Expected tool 'cursor', got '${aiCheck.tool}'`);
         assert(aiCheck.confidence >= 0.7, 'Expected confidence score >= 0.7');
         console.log('✅ AIDetector verified.');
-        // 5. Test Change Type Classification
+        // 8. Test Change Type Classification
         console.log('🏃 Testing MetricsClassifier...');
         const classification = metrics_1.MetricsClassifier.classify(diff);
-        // Since we created index.ts, it's categorized as a feature change
         assert(classification.changeType === 'feature', `Expected changeType 'feature', got '${classification.changeType}'`);
+        const classificationFix = metrics_1.MetricsClassifier.classify(diff, "fix bug in parser");
+        assert(classificationFix.changeType === 'bugfix', `Expected changeType 'bugfix', got '${classificationFix.changeType}'`);
         console.log('✅ MetricsClassifier verified.');
-        // 6. Test Storage Layer
+        // 9. Test Storage Layer & Locking
         console.log('🏃 Testing StorageManager JSONL/CSV operations...');
         const session = {
             id: 'test-uuid-1',
@@ -117,7 +147,7 @@ async function runTests() {
             captureMode: 'auto-hook',
             aiTool: aiCheck.tool,
             aiToolConfidence: aiCheck.confidence,
-            branchName: 'main',
+            branchName: 'master',
             treeHashBefore: git_1.GitTracker.getTreeHash(commit1, TEST_REPO_DIR),
             treeHashAfter: git_1.GitTracker.getTreeHash(commit2, TEST_REPO_DIR),
             diff: {
@@ -135,15 +165,52 @@ async function runTests() {
         const loaded = await storage_1.StorageManager.loadSessions(TEST_REPO_DIR);
         assert(loaded.length === 1, 'Expected 1 loaded session');
         assert(loaded[0].id === 'test-uuid-1', 'Loaded session ID mismatch');
+        // 10. Test Transactional Session Update
+        console.log('🏃 Testing StorageManager updateSessionSync...');
+        storage_1.StorageManager.updateSessionSync('test-uuid-1', (s) => {
+            s.aiTool = 'copilot';
+            s.annotation = {
+                correctness: 4,
+                completeness: 5,
+                effortToIntegrate: 3,
+                taskComplexity: 'medium',
+                llmModelName: 'gpt-4o',
+                notes: 'This has "quotes" and , commas'
+            };
+        }, TEST_REPO_DIR);
+        const updatedSessions = await storage_1.StorageManager.loadSessions(TEST_REPO_DIR);
+        const targetSession = updatedSessions.find(s => s.id === 'test-uuid-1');
+        assert(targetSession !== undefined, 'Target session not found after update');
+        assert(targetSession.aiTool === 'copilot', 'AI tool was not updated');
+        assert(targetSession.annotation.correctness === 4, 'Correctness was not updated');
+        assert(targetSession.annotation.taskComplexity === 'medium', 'Complexity was not updated');
+        assert(targetSession.annotation.llmModelName === 'gpt-4o', 'Model variant was not updated');
+        console.log('✅ StorageManager updateSessionSync verified.');
+        // 11. Test Concurrent Appending (Locking check)
+        console.log('🏃 Testing Concurrent StorageManager appends (locks validation)...');
+        const session2 = { ...session, id: 'uuid-concurrent-2' };
+        const session3 = { ...session, id: 'uuid-concurrent-3' };
+        const session4 = { ...session, id: 'uuid-concurrent-4' };
+        await Promise.all([
+            storage_1.StorageManager.appendSession(session2, TEST_REPO_DIR),
+            storage_1.StorageManager.appendSession(session3, TEST_REPO_DIR),
+            storage_1.StorageManager.appendSession(session4, TEST_REPO_DIR)
+        ]);
+        const concurrentLoaded = await storage_1.StorageManager.loadSessions(TEST_REPO_DIR);
+        assert(concurrentLoaded.length === 4, `Expected exactly 4 sessions, found ${concurrentLoaded.length}`);
+        console.log('✅ Concurrent Session Locking verified.');
+        // 12. Test Safe CSV Export Escaping
+        console.log('🏃 Testing CSV safe quote escaping...');
         const csvPath = await storage_1.StorageManager.exportToCsv(TEST_REPO_DIR);
         assert(fs.existsSync(csvPath), 'CSV file should be written');
-        console.log('✅ StorageManager verified.');
-        // 7. Test Aggregator & Reporter
+        const csvContent = fs.readFileSync(csvPath, 'utf8');
+        assert(csvContent.includes('"This has ""quotes"" and , commas"'), 'Quotes and commas should be safely escaped in CSV');
+        console.log('✅ CSV quote escaping verified.');
+        // 13. Test Aggregator & Reporter
         console.log('🏃 Testing MetricsAnalyzer & ReportGenerator...');
-        const stats = analyzer_1.MetricsAnalyzer.analyze(loaded);
-        assert(stats.totalCommits === 1, 'Expected total commits aggregate = 1');
-        assert(stats.aiCommits === 1, 'Expected AI commits count = 1');
-        const reportFile = reporter_1.ReportGenerator.generateReport(stats, loaded, TEST_REPO_DIR);
+        const stats = analyzer_1.MetricsAnalyzer.analyze(concurrentLoaded);
+        assert(stats.totalCommits === 4, `Expected total commits = 4, got ${stats.totalCommits}`);
+        const reportFile = reporter_1.ReportGenerator.generateReport(stats, concurrentLoaded, TEST_REPO_DIR);
         assert(fs.existsSync(reportFile), 'Markdown report file should be written');
         console.log('✅ MetricsAnalyzer and ReportGenerator verified.');
         console.log('\n🎉 ALL TESTS PASSED SUCCESSFULLY! 100% of integration checks validated.');

@@ -1,6 +1,7 @@
-import { execSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
 
 export interface ChatMessage {
   role: 'user' | 'assistant';
@@ -60,7 +61,7 @@ export class ChatLogParser {
   /**
    * Automatically attempts to parse the latest Claude Code session from ~/.claude/conversations/
    */
-  static parseLatestClaudeCode(homeDir: string = process.env.HOME || ''): ChatSession | null {
+  static parseLatestClaudeCode(homeDir: string = process.env.HOME || process.env.USERPROFILE || ''): ChatSession | null {
     if (!homeDir) return null;
     
     const conversationsDir = path.join(homeDir, '.claude', 'conversations');
@@ -91,36 +92,75 @@ export class ChatLogParser {
   }
 
   /**
-   * Attempts to query Cursor's state database for recent chat panels using native macOS sqlite3 CLI.
+   * Attempts to query Cursor's state database for recent chat panels using native sqlite3 client.
+   * If sqlite3 is not installed, falls back to raw binary/string scanning.
+   * Cross-platform compatible (handles macOS, Windows, Linux paths).
    */
-  static parseLatestCursorChat(homeDir: string = process.env.HOME || ''): ChatSession | null {
-    if (!homeDir || process.platform !== 'darwin') return null;
+  static parseLatestCursorChat(homeDir: string = process.env.HOME || process.env.USERPROFILE || ''): ChatSession | null {
+    if (!homeDir) return null;
 
-    const dbPath = path.join(homeDir, 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+    let dbPath = '';
+    if (process.platform === 'darwin') {
+      dbPath = path.join(homeDir, 'Library', 'Application Support', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+    } else if (process.platform === 'win32') {
+      dbPath = path.join(process.env.APPDATA || path.join(homeDir, 'AppData', 'Roaming'), 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+    } else {
+      dbPath = path.join(homeDir, '.config', 'Cursor', 'User', 'globalStorage', 'state.vscdb');
+    }
+
     if (!fs.existsSync(dbPath)) {
       return null;
     }
 
-    // Workaround SQLite locks by copying db to temporary file
-    const tempDbPath = path.join(process.cwd(), '.devtrace', 'temp_cursor_state.vscdb');
+    const uniqueId = `temp_cursor_state_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+    const tempDbPath = path.join(os.tmpdir(), `${uniqueId}.vscdb`);
+    const tempWalPath = `${tempDbPath}-wal`;
+    const tempShmPath = `${tempDbPath}-shm`;
+
+    const walPath = `${dbPath}-wal`;
+    const shmPath = `${dbPath}-shm`;
+
+    let chatState: any = null;
+
     try {
-      fs.copyFileSync(dbPath, tempDbPath);
+      // 1. Snapshot the database. Try executing sqlite3 CLI tool backup command first for atomic consistency.
+      let snapshotSuccess = false;
+      try {
+        const backupRes = spawnSync('sqlite3', [dbPath, `.backup '${tempDbPath}'`]);
+        if (backupRes.status === 0 && fs.existsSync(tempDbPath)) {
+          snapshotSuccess = true;
+        }
+      } catch {}
 
-      // Execute macOS native sqlite3 client to read the VS Code ItemTable
-      const query = "SELECT value FROM ItemTable WHERE key = 'workbench.panel.chatSidebar' OR key LIKE '%chat%' LIMIT 1;";
-      const resultRaw = execSync(`sqlite3 "${tempDbPath}" "${query}"`, { encoding: 'utf8' }).trim();
-
-      if (!resultRaw) {
-        return null;
+      if (!snapshotSuccess) {
+        // Fallback: Copy the main database file directly (ignoring WAL/SHM sidecars to prevent lock/SHM issues)
+        fs.copyFileSync(dbPath, tempDbPath);
       }
 
-      // Cursor serializes this state as JSON
-      const parsed = JSON.parse(resultRaw);
-      if (parsed && parsed.chatState && Array.isArray(parsed.chatState.chats)) {
-        const chats = parsed.chatState.chats;
+      // 2. Try executing sqlite3 CLI tool first
+      const query = "SELECT value FROM ItemTable WHERE key = 'workbench.panel.chatSidebar';";
+      const result = spawnSync('sqlite3', [tempDbPath, query], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const resultRaw = result.status === 0 ? result.stdout.trim() : '';
+
+      if (resultRaw) {
+        try {
+          const parsed = JSON.parse(resultRaw);
+          if (parsed && parsed.chatState) {
+            chatState = parsed.chatState;
+          }
+        } catch {}
+      }
+
+      // 3. Fallback: Parse binary/string if sqlite3 is missing or failed
+      if (!chatState) {
+        const binaryContent = fs.readFileSync(tempDbPath, 'latin1');
+        chatState = this.extractChatStateFromBinary(binaryContent);
+      }
+
+      if (chatState && Array.isArray(chatState.chats)) {
+        const chats = chatState.chats;
         if (chats.length === 0) return null;
 
-        // Get latest chat session
         const latestChat = chats[chats.length - 1];
         if (latestChat && Array.isArray(latestChat.bubbles)) {
           const conversation: ChatMessage[] = [];
@@ -137,16 +177,78 @@ export class ChatLogParser {
         }
       }
     } catch (error) {
-      // Fail silently without disrupting commit process
+      // Silent catch to prevent git hooks blocking
     } finally {
-      // Clean up temp database file
-      if (fs.existsSync(tempDbPath)) {
-        try {
-          fs.unlinkSync(tempDbPath);
-        } catch {}
+      // Cleanup copied temp files
+      const toDelete = [tempDbPath, tempWalPath, tempShmPath];
+      for (const f of toDelete) {
+        if (fs.existsSync(f)) {
+          try { fs.unlinkSync(f); } catch {}
+        }
       }
     }
 
+    return null;
+  }
+
+  /**
+   * Scans a string (loaded with 'latin1' encoding) for JSON chatState structure.
+   * Useful when sqlite3 CLI is not available on user's system.
+   */
+  private static extractChatStateFromBinary(content: string): any | null {
+    const markers = ['{"chatState"', '{"chats"'];
+    for (const marker of markers) {
+      let searchStart = 0;
+      while (true) {
+        const matchIdx = content.indexOf(marker, searchStart);
+        if (matchIdx === -1) break;
+
+        let braceCount = 0;
+        let inString = false;
+        let escaped = false;
+        let endIdx = -1;
+
+        for (let i = matchIdx; i < content.length; i++) {
+          const char = content[i];
+          if (escaped) {
+            escaped = false;
+            continue;
+          }
+          if (char === '\\') {
+            escaped = true;
+            continue;
+          }
+          if (char === '"') {
+            inString = !inString;
+            continue;
+          }
+          if (!inString) {
+            if (char === '{') {
+              braceCount++;
+            } else if (char === '}') {
+              braceCount--;
+              if (braceCount === 0) {
+                endIdx = i;
+                break;
+              }
+            }
+          }
+        }
+
+        if (endIdx !== -1) {
+          const jsonStr = content.substring(matchIdx, endIdx + 1);
+          try {
+            const parsed = JSON.parse(jsonStr);
+            if (parsed && (parsed.chatState || parsed.chats)) {
+              return parsed.chatState || parsed;
+            }
+          } catch {
+            // Keep scanning if JSON parse failed
+          }
+        }
+        searchStart = matchIdx + 1;
+      }
+    }
     return null;
   }
 }

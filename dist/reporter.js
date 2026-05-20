@@ -36,13 +36,15 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ReportGenerator = void 0;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const config_1 = require("./config");
 class ReportGenerator {
     static reportFileName = 'DEVTRACE_LOG.md';
     /**
-     * Compiles data analysis into a readable markdown file in the project root.
+     * Compiles data analysis into a readable markdown file in the ignored storage directory.
      */
     static generateReport(stats, sessions, projectDir = process.cwd()) {
-        const reportPath = path.join(projectDir, this.reportFileName);
+        const config = config_1.ConfigManager.loadConfig(projectDir);
+        const reportPath = path.join(projectDir, config.storageDir, this.reportFileName);
         let md = `# DevTrace-AI Empirical Interaction Log\n\n`;
         md += `## 📊 Executive Telemetry Summary\n\n`;
         md += `| Metric | Value |\n`;
@@ -92,8 +94,8 @@ class ReportGenerator {
         }
         md += `\n`;
         md += `## 📜 Traced Sessions Log\n\n`;
-        md += `| Timestamp | Branch | Tool | Change Type | Lines | Tests | Correctness |\n`;
-        md += `| :--- | :--- | :--- | :--- | :---: | :---: | :---: |\n`;
+        md += `| Timestamp | Branch | Tool | Change Type | Lines | Tests | Correctness | Survival |\n`;
+        md += `| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |\n`;
         // Show latest 15 sessions for readability
         const recentSessions = [...sessions].reverse().slice(0, 15);
         for (const s of recentSessions) {
@@ -105,7 +107,8 @@ class ReportGenerator {
                 testStatus = s.testResult.exitCode === 0 ? '✅ Pass' : '❌ Fail';
             }
             const correctness = s.annotation && s.annotation.correctness ? `${s.annotation.correctness}/5` : '—';
-            md += `| ${date} ${time} | \`${s.branchName}\` | \`${s.aiTool}\` | \`${s.changeType}\` | ${delta} | ${testStatus} | ${correctness} |\n`;
+            const survival = s.churn && s.churn.survivalRate !== undefined ? `${(s.churn.survivalRate * 100).toFixed(0)}%` : '—';
+            md += `| ${date} ${time} | \`${s.branchName}\` | \`${s.aiTool}\` | \`${s.changeType}\` | ${delta} | ${testStatus} | ${correctness} | ${survival} |\n`;
         }
         fs.writeFileSync(reportPath, md, 'utf8');
         return reportPath;

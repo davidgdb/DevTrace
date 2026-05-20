@@ -36,6 +36,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.HookManager = void 0;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
+const child_process_1 = require("child_process");
 class HookManager {
     static HOOK_START_MARKER = '### DEVTRACE-AI START ###';
     static HOOK_END_MARKER = '### DEVTRACE-AI END ###';
@@ -47,22 +48,37 @@ class HookManager {
             '(',
             '  REPO_DIR="$(git rev-parse --show-toplevel)"',
             '  cd "$REPO_DIR" || exit',
-            '  # Run the background commit processor',
-            '  npx devtrace post-commit > /dev/null 2>&1',
-            ') &',
+            '  # Run local compiled CLI or global npx binary depending on directory context',
+            '  if [ -f "dist/index.js" ]; then',
+            '    node dist/index.js post-commit',
+            '  else',
+            '    npx devtrace post-commit',
+            '  fi',
+            ') > /dev/null 2>&1 </dev/null &',
             this.HOOK_END_MARKER
         ].join('\n');
+    }
+    /**
+     * Resolves the active hooks directory dynamically via git rev-parse.
+     * Works correctly for standard repos, submodules, and git worktrees.
+     */
+    static getHooksDirectory(projectDir = process.cwd()) {
+        const result = (0, child_process_1.spawnSync)('git', ['rev-parse', '--git-path', 'hooks'], {
+            cwd: projectDir,
+            encoding: 'utf8',
+            stdio: ['ignore', 'pipe', 'pipe']
+        });
+        if (result.status !== 0 || !result.stdout.trim()) {
+            throw new Error(`Directory is not a Git repository: ${projectDir}`);
+        }
+        return path.resolve(projectDir, result.stdout.trim());
     }
     /**
      * Installs the post-commit git hook into the target project.
      * Safe to run repeatedly (updates block if exists).
      */
     static installHook(projectDir = process.cwd()) {
-        const gitDir = path.join(projectDir, '.git');
-        if (!fs.existsSync(gitDir)) {
-            throw new Error(`Directory is not a Git repository: ${projectDir}`);
-        }
-        const hooksDir = path.join(gitDir, 'hooks');
+        const hooksDir = this.getHooksDirectory(projectDir);
         if (!fs.existsSync(hooksDir)) {
             fs.mkdirSync(hooksDir, { recursive: true });
         }
@@ -96,7 +112,14 @@ class HookManager {
      * Removes only the DevTrace block from the post-commit hook.
      */
     static uninstallHook(projectDir = process.cwd()) {
-        const hookPath = path.join(projectDir, '.git', 'hooks', 'post-commit');
+        let hooksDir;
+        try {
+            hooksDir = this.getHooksDirectory(projectDir);
+        }
+        catch {
+            return false; // Not a git repo or git not found
+        }
+        const hookPath = path.join(hooksDir, 'post-commit');
         if (!fs.existsSync(hookPath)) {
             return false;
         }

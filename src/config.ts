@@ -82,3 +82,62 @@ export class ConfigManager {
     };
   }
 }
+
+export interface GlobalConfig {
+  trustedWorkspaces: string[];
+}
+
+export class GlobalConfigManager {
+  private static getGlobalConfigPath(): string {
+    const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+    return path.join(homeDir, '.devtrace', 'global_config.json');
+  }
+
+  static load(): GlobalConfig {
+    const filePath = this.getGlobalConfigPath();
+    if (!fs.existsSync(filePath)) {
+      return { trustedWorkspaces: [] };
+    }
+    try {
+      const content = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(content);
+      return {
+        trustedWorkspaces: Array.isArray(parsed.trustedWorkspaces) ? parsed.trustedWorkspaces : []
+      };
+    } catch {
+      return { trustedWorkspaces: [] };
+    }
+  }
+
+  static save(config: GlobalConfig): void {
+    const filePath = this.getGlobalConfigPath();
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(filePath, JSON.stringify(config, null, 2), 'utf8');
+  }
+
+  static isWorkspaceTrusted(projectDir: string = process.cwd()): boolean {
+    const config = this.load();
+    const resolvedPath = path.resolve(projectDir).toLowerCase();
+    return config.trustedWorkspaces.some(w => path.resolve(w).toLowerCase() === resolvedPath);
+  }
+
+  static trustWorkspace(projectDir: string = process.cwd()): void {
+    const config = this.load();
+    const resolvedPath = path.resolve(projectDir);
+    const resolvedPathLower = resolvedPath.toLowerCase();
+    if (!config.trustedWorkspaces.some(w => path.resolve(w).toLowerCase() === resolvedPathLower)) {
+      config.trustedWorkspaces.push(resolvedPath);
+      this.save(config);
+    }
+  }
+
+  static untrustWorkspace(projectDir: string = process.cwd()): void {
+    const config = this.load();
+    const resolvedPath = path.resolve(projectDir).toLowerCase();
+    config.trustedWorkspaces = config.trustedWorkspaces.filter(w => path.resolve(w).toLowerCase() !== resolvedPath);
+    this.save(config);
+  }
+}

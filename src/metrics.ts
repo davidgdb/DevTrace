@@ -10,7 +10,7 @@ export class MetricsClassifier {
   /**
    * Classify the primary change type based on diff files and structures.
    */
-  static classify(diff: DiffMetrics): ClassificationResult {
+  static classify(diff: DiffMetrics, commitMessage: string = ''): ClassificationResult {
     if (diff.filesChanged === 0) {
       return { changeType: 'unknown', confidence: 1.0 };
     }
@@ -102,6 +102,20 @@ export class MetricsClassifier {
     // Refine refactor vs bugfix
     // If it's a code edit, default to bugfix if commit msg suggests fix, otherwise refactor
     let changeType = top.type;
+    const msg = commitMessage.toLowerCase();
+    const isFixMsg = msg && (
+      msg.includes('fix') || 
+      msg.includes('bug') || 
+      msg.includes('issue') || 
+      msg.includes('patch') || 
+      msg.includes('resolve') ||
+      msg.includes('close')
+    );
+
+    if ((changeType === 'refactor' || changeType === 'feature' || changeType === 'unknown') && isFixMsg) {
+      changeType = 'bugfix';
+    }
+
     return {
       changeType,
       confidence

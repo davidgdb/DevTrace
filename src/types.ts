@@ -106,6 +106,8 @@ export interface TraceSession {
     notes?: string;
     iterationCount?: number;
     chatLogFile?: string; // Path or link to chat log uploaded by developer
+    taskComplexity?: 'low' | 'medium' | 'high';
+    llmModelName?: string;
   };
 
   // Longitudinal churn tracking (populated asynchronously by `devtrace churn`)

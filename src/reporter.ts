@@ -2,15 +2,17 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EnhancedStats } from './analyzer';
 import { AITool, ChangeType, TraceSession } from './types';
+import { ConfigManager } from './config';
 
 export class ReportGenerator {
   private static reportFileName = 'DEVTRACE_LOG.md';
 
   /**
-   * Compiles data analysis into a readable markdown file in the project root.
+   * Compiles data analysis into a readable markdown file in the ignored storage directory.
    */
   static generateReport(stats: EnhancedStats, sessions: TraceSession[], projectDir: string = process.cwd()): string {
-    const reportPath = path.join(projectDir, this.reportFileName);
+    const config = ConfigManager.loadConfig(projectDir);
+    const reportPath = path.join(projectDir, config.storageDir, this.reportFileName);
 
     let md = `# DevTrace-AI Empirical Interaction Log\n\n`;
     
@@ -72,8 +74,8 @@ export class ReportGenerator {
     md += `\n`;
 
     md += `## 📜 Traced Sessions Log\n\n`;
-    md += `| Timestamp | Branch | Tool | Change Type | Lines | Tests | Correctness |\n`;
-    md += `| :--- | :--- | :--- | :--- | :---: | :---: | :---: |\n`;
+    md += `| Timestamp | Branch | Tool | Change Type | Lines | Tests | Correctness | Survival |\n`;
+    md += `| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |\n`;
 
     // Show latest 15 sessions for readability
     const recentSessions = [...sessions].reverse().slice(0, 15);
@@ -88,8 +90,9 @@ export class ReportGenerator {
       }
 
       const correctness = s.annotation && s.annotation.correctness ? `${s.annotation.correctness}/5` : '—';
+      const survival = s.churn && s.churn.survivalRate !== undefined ? `${(s.churn.survivalRate * 100).toFixed(0)}%` : '—';
 
-      md += `| ${date} ${time} | \`${s.branchName}\` | \`${s.aiTool}\` | \`${s.changeType}\` | ${delta} | ${testStatus} | ${correctness} |\n`;
+      md += `| ${date} ${time} | \`${s.branchName}\` | \`${s.aiTool}\` | \`${s.changeType}\` | ${delta} | ${testStatus} | ${correctness} | ${survival} |\n`;
     }
 
     fs.writeFileSync(reportPath, md, 'utf8');

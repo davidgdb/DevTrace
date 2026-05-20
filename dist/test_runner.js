@@ -109,7 +109,7 @@ class TestRunner {
         let skipped = 0;
         // Standard pattern matching for Jest / Vitest / Playwright / Mocha
         // e.g. "Tests:       12 passed, 12 total"
-        const jestTestsRegex = /Tests:\s*(?:(\d+)\s*failed\s*,?\s*)?(?:(\d+)\s*passed\s*,?\s*)?(?:(\d+)\s*skipped\s*,?\s*)?/;
+        const jestTestsRegex = /Tests:\s+(?=(?:\d+\s*failed|\d+\s*passed|\d+\s*skipped))(?:(\d+)\s*failed)?\s*,?\s*(?:(\d+)\s*passed)?\s*,?\s*(?:(\d+)\s*skipped)?/;
         const jestMatch = output.match(jestTestsRegex);
         if (jestMatch) {
             failed = parseInt(jestMatch[1] || '0', 10);
@@ -118,7 +118,7 @@ class TestRunner {
             return { passed, failed, skipped };
         }
         // Pytest output: "2 passed, 1 warning in 0.12s" or "1 failed, 2 passed in 1.2s"
-        const pytestRegex = /(?:(\d+)\s*failed\s*,?\s*)?(?:(\d+)\s*passed\s*,?\s*)?(?:(\d+)\s*skipped\s*,?\s*)?in\s*\d+\.\d+s/;
+        const pytestRegex = /(?=(?:\d+\s*failed|\d+\s*passed|\d+\s*skipped))(?:(\d+)\s*failed)?\s*,?\s*(?:(\d+)\s*passed)?\s*,?\s*(?:(\d+)\s*skipped)?\s*in\s*\d+\.\d+s/;
         const pytestMatch = output.match(pytestRegex);
         if (pytestMatch) {
             failed = parseInt(pytestMatch[1] || '0', 10);

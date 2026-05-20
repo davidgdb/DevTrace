@@ -1,23 +1,65 @@
-import { execSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import * as path from 'path';
 import { DiffMetrics, FileDiff, TreeHash } from './types';
 
 export class GitTracker {
-  private static runGitCommand(args: string, cwd: string = process.cwd()): string {
+  private static runGitCommand(args: string[], cwd: string = process.cwd()): string {
     try {
-      return execSync(`git ${args}`, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      const result = spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      if (result.error) {
+        throw result.error;
+      }
+      if (result.status !== 0) {
+        throw new Error(`Exit code ${result.status}: ${result.stderr.trim()}`);
+      }
+      return result.stdout.trim();
     } catch (error) {
-      throw new Error(`Git command failed: git ${args}. Error: ${(error as Error).message}`);
+      throw new Error(`Git command failed: git ${args.join(' ')}. Error: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Resolves empty tree hash dynamically using `git hash-object --stdin`.
+   * Works on both SHA-1 and SHA-256 repositories and is fully cross-platform.
+   */
+  static getEmptyTreeHash(cwd: string = process.cwd()): string {
+    try {
+      const result = spawnSync('git', ['hash-object', '-t', 'tree', '--stdin'], {
+        cwd,
+        encoding: 'utf8',
+        input: '',
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+      if (result.status === 0 && result.stdout) {
+        return result.stdout.trim();
+      }
+      throw new Error(result.stderr);
+    } catch {
+      // Standard fallback for SHA-1
+      return '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+    }
+  }
+
+  /**
+   * Checks if the commit is a merge commit (has more than one parent).
+   */
+  static isMergeCommit(commitHash: string, cwd: string = process.cwd()): boolean {
+    try {
+      const parentLine = this.runGitCommand(['rev-list', '--parents', '-n', '1', commitHash], cwd);
+      const commits = parentLine.split(/\s+/);
+      return commits.length > 2;
+    } catch {
+      return false;
     }
   }
 
   /**
    * Resolves a reference (e.g. "HEAD", "HEAD~1") to a commit hash.
-   * Returns null if reference cannot be resolved (e.g. no commits yet).
+   * Returns null if reference cannot be resolved.
    */
   static resolveRef(ref: string, cwd: string = process.cwd()): string | null {
     try {
-      return this.runGitCommand(`rev-parse --verify ${ref}`, cwd);
+      return this.runGitCommand(['rev-parse', '--verify', ref], cwd);
     } catch {
       return null;
     }
@@ -28,10 +70,9 @@ export class GitTracker {
    */
   static getTreeHash(ref: string, cwd: string = process.cwd()): TreeHash {
     try {
-      return this.runGitCommand(`rev-parse ${ref}^{tree}`, cwd);
+      return this.runGitCommand(['rev-parse', `${ref}^{tree}`], cwd);
     } catch {
-      // Fallback to empty tree hash if ref doesn't exist/resolve
-      return '4b825dc642cb6eb9a001e5408d69288fbee4904f';
+      return this.getEmptyTreeHash(cwd);
     }
   }
 
@@ -40,7 +81,7 @@ export class GitTracker {
    */
   static getCurrentBranch(cwd: string = process.cwd()): string {
     try {
-      return this.runGitCommand('rev-parse --abbrev-ref HEAD', cwd);
+      return this.runGitCommand(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
     } catch {
       return 'detached';
     }
@@ -51,12 +92,11 @@ export class GitTracker {
    */
   static getCommitMetadata(commitHash: string, cwd: string = process.cwd()) {
     try {
-      // Format: AuthorName <email>|ISO_Date|Subject%nBody
-      const raw = this.runGitCommand(`show -s --format="%an|%aI|%B" ${commitHash}`, cwd);
+      const raw = this.runGitCommand(['show', '-s', '--format=%an|%aI|%B', commitHash], cwd);
       const parts = raw.split('|');
       const author = parts[0] || 'Unknown';
       const timestamp = parts[1] || new Date().toISOString();
-      const message = parts.slice(2).join('|'); // Rejoin in case commit message had '|'
+      const message = parts.slice(2).join('|');
       return { author, timestamp, message };
     } catch {
       return { author: 'Unknown', timestamp: new Date().toISOString(), message: '' };
@@ -67,16 +107,12 @@ export class GitTracker {
    * Compares two tree/commit hashes and returns a structured DiffMetrics layout.
    */
   static getDiff(beforeRef: string, afterRef: string, cwd: string = process.cwd()): DiffMetrics {
-    // Standard empty tree fallback
-    const emptyTree = '4b825dc642cb6eb9a001e5408d69288fbee4904f';
+    const emptyTree = this.getEmptyTreeHash(cwd);
     const before = beforeRef || emptyTree;
     const after = afterRef;
 
     try {
-      // 1. Get numstat (insertions & deletions per file)
-      const numstatRaw = this.runGitCommand(`diff-tree -r --no-commit-id --numstat ${before} ${after}`, cwd);
-      
-      // 2. Parse numstat into a map
+      const numstatRaw = this.runGitCommand(['diff-tree', '-r', '--no-commit-id', '--numstat', before, after], cwd);
       const fileMetrics = new Map<string, { insertions: number; deletions: number; isBinary: boolean }>();
       
       if (numstatRaw) {
@@ -87,7 +123,6 @@ export class GitTracker {
           
           const insRaw = parts[0];
           const delRaw = parts[1];
-          // Re-join filename in case of spaces
           const filepath = parts.slice(2).join(' ');
 
           const isBinary = insRaw === '-' || delRaw === '-';
@@ -98,7 +133,6 @@ export class GitTracker {
         }
       }
 
-      // Build file diff list
       const files: FileDiff[] = [];
       let totalInsertions = 0;
       let totalDeletions = 0;

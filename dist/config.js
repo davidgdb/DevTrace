@@ -33,7 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ConfigManager = exports.DEFAULT_CONFIG = void 0;
+exports.GlobalConfigManager = exports.ConfigManager = exports.DEFAULT_CONFIG = void 0;
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
 exports.DEFAULT_CONFIG = {
@@ -110,3 +110,54 @@ class ConfigManager {
     }
 }
 exports.ConfigManager = ConfigManager;
+class GlobalConfigManager {
+    static getGlobalConfigPath() {
+        const homeDir = process.env.HOME || process.env.USERPROFILE || '';
+        return path.join(homeDir, '.devtrace', 'global_config.json');
+    }
+    static load() {
+        const filePath = this.getGlobalConfigPath();
+        if (!fs.existsSync(filePath)) {
+            return { trustedWorkspaces: [] };
+        }
+        try {
+            const content = fs.readFileSync(filePath, 'utf8');
+            const parsed = JSON.parse(content);
+            return {
+                trustedWorkspaces: Array.isArray(parsed.trustedWorkspaces) ? parsed.trustedWorkspaces : []
+            };
+        }
+        catch {
+            return { trustedWorkspaces: [] };
+        }
+    }
+    static save(config) {
+        const filePath = this.getGlobalConfigPath();
+        const dir = path.dirname(filePath);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+        fs.writeFileSync(filePath, JSON.stringify(config, null, 2), 'utf8');
+    }
+    static isWorkspaceTrusted(projectDir = process.cwd()) {
+        const config = this.load();
+        const resolvedPath = path.resolve(projectDir).toLowerCase();
+        return config.trustedWorkspaces.some(w => path.resolve(w).toLowerCase() === resolvedPath);
+    }
+    static trustWorkspace(projectDir = process.cwd()) {
+        const config = this.load();
+        const resolvedPath = path.resolve(projectDir);
+        const resolvedPathLower = resolvedPath.toLowerCase();
+        if (!config.trustedWorkspaces.some(w => path.resolve(w).toLowerCase() === resolvedPathLower)) {
+            config.trustedWorkspaces.push(resolvedPath);
+            this.save(config);
+        }
+    }
+    static untrustWorkspace(projectDir = process.cwd()) {
+        const config = this.load();
+        const resolvedPath = path.resolve(projectDir).toLowerCase();
+        config.trustedWorkspaces = config.trustedWorkspaces.filter(w => path.resolve(w).toLowerCase() !== resolvedPath);
+        this.save(config);
+    }
+}
+exports.GlobalConfigManager = GlobalConfigManager;

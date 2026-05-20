@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -12,7 +12,7 @@ import { ReportGenerator } from './reporter';
 import { StorageManager } from './storage';
 import { TestRunner } from './test_runner';
 import { CliHelper } from './cli';
-import { ConfigManager, DEFAULT_CONFIG } from './config';
+import { ConfigManager, DEFAULT_CONFIG, GlobalConfigManager } from './config';
 import { ChatLogParser } from './chat';
 import { TraceSession } from './types';
 import { MetricsAnalyzer } from './analyzer';
@@ -58,14 +58,21 @@ async function run() {
         process.exit(0);
       }
 
+      // Skip merge commits
+      if (GitTracker.isMergeCommit(currentCommit, cwd)) {
+        process.exit(0);
+      }
+
+      const config = ConfigManager.loadConfig(cwd);
+
       // Resolve parent commit (use empty tree if initial commit)
-      const parentCommit = GitTracker.resolveRef('HEAD~1', cwd) || '4b825dc642cb6eb9a001e5408d69288fbee4904f';
+      const parentCommit = GitTracker.resolveRef('HEAD~1', cwd) || GitTracker.getEmptyTreeHash(cwd);
       
       // Get raw diff
       const rawDiff = GitTracker.getDiff(parentCommit, currentCommit, cwd);
       
       // Filter out ignored files
-      const ignoreFilter = new IgnoreFilter(cwd);
+      const ignoreFilter = new IgnoreFilter(cwd, config.storageDir);
       const filteredFiles = rawDiff.files.filter(f => !ignoreFilter.shouldIgnore(f.path));
 
       // If no code files changed, skip logging to avoid database spam
@@ -83,12 +90,28 @@ async function run() {
         files: filteredFiles
       };
 
-      // Run tests
-      const testResult = TestRunner.runTests(cwd);
+      // Run tests safely matching trust restrictions
+      let testResult = null;
+      const detectedCmd = TestRunner.detectTestCommand(cwd);
+      const configuredCmd = config.testCommand;
+      const isTrusted = GlobalConfigManager.isWorkspaceTrusted(cwd);
+
+      if (configuredCmd || detectedCmd) {
+        if (isTrusted) {
+          testResult = TestRunner.runTests(cwd);
+        } else {
+          const cmdName = configuredCmd || detectedCmd;
+          console.warn(`[DevTrace] Skipped test command "${cmdName}" because this workspace is untrusted.`);
+          console.warn(`[DevTrace] Run 'devtrace trust' to trust this workspace and allow test execution.`);
+        }
+      }
+
+      // Resolve commit metadata for classification
+      const commitMeta = GitTracker.getCommitMetadata(currentCommit, cwd);
 
       // Detect AI presence and change classification
       const aiDetection = AIDetector.detect(currentCommit, filteredDiff, cwd);
-      const classification = MetricsClassifier.classify(filteredDiff);
+      const classification = MetricsClassifier.classify(filteredDiff, commitMeta.message);
 
       // Attempt auto-parsing of chat/prompt histories
       let autoPromptText = '';
@@ -136,9 +159,54 @@ async function run() {
         process.exit(1);
       }
 
-      // Default to last session
-      const lastSession = sessions[sessions.length - 1];
-      console.log(`\n================ Annotating Last Session ================`);
+      // Check if CLI flags were provided
+      const flagMap: Record<string, string> = {};
+      for (let i = 0; i < args.length; i++) {
+        if (args[i].startsWith('--')) {
+          const key = args[i].substring(2);
+          const val = args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : 'true';
+          flagMap[key] = val;
+        }
+      }
+
+      const targetId = flagMap.id;
+      const lastSession = targetId ? (sessions.find(s => s.id === targetId) || sessions[sessions.length - 1]) : sessions[sessions.length - 1];
+
+      if (Object.keys(flagMap).length > 0 && !flagMap.id) {
+        // We have flags (excluding just --id)
+        const correctness = flagMap.correctness ? parseInt(flagMap.correctness, 10) as any : undefined;
+        const completeness = flagMap.completeness ? parseInt(flagMap.completeness, 10) as any : undefined;
+        const effort = flagMap.effort ? parseInt(flagMap.effort, 10) as any : undefined;
+        const promptText = flagMap.prompt;
+        const notes = flagMap.notes;
+        const complexity = flagMap.complexity as any;
+        const model = flagMap.model;
+
+        lastSession.annotation = {
+          ...lastSession.annotation,
+          correctness: correctness !== undefined && !isNaN(correctness) ? correctness : lastSession.annotation?.correctness,
+          completeness: completeness !== undefined && !isNaN(completeness) ? completeness : lastSession.annotation?.completeness,
+          effortToIntegrate: effort !== undefined && !isNaN(effort) ? effort : lastSession.annotation?.effortToIntegrate,
+          promptText: promptText || lastSession.annotation?.promptText,
+          notes: notes || lastSession.annotation?.notes,
+          taskComplexity: complexity || lastSession.annotation?.taskComplexity,
+          llmModelName: model || lastSession.annotation?.llmModelName
+        };
+
+        StorageManager.updateSessionSync(lastSession.id, (session) => {
+          session.annotation = lastSession.annotation;
+        }, cwd);
+
+        // Regenerate reports
+        const freshSessions = await StorageManager.loadSessions(cwd);
+        const stats = MetricsAnalyzer.analyze(freshSessions);
+        ReportGenerator.generateReport(stats, freshSessions, cwd);
+
+        console.log('\n✅ Annotations saved successfully via flags!');
+        process.exit(0);
+      }
+
+      console.log(`\n================ Annotating Session ================`);
       console.log(`Commit:  ${lastSession.commitHash.substring(0, 8)} [${lastSession.branchName}]`);
       console.log(`Files:   ${lastSession.diff.filesChanged} files changed (+${lastSession.diff.totalInsertions}/-${lastSession.diff.totalDeletions})`);
       console.log(`AI Tool: ${lastSession.aiTool} (Confidence: ${(lastSession.aiToolConfidence * 100).toFixed(0)}%)`);
@@ -155,6 +223,8 @@ async function run() {
         const correctness = await CliHelper.askLikert('Rate correctness of AI generated code', '1=Totally incorrect, 5=Flawless execution');
         const completeness = await CliHelper.askLikert('Rate completeness of changes', '1=Placeholder code/missing functions, 5=Fully complete implementation');
         const effort = await CliHelper.askLikert('Rate implementation/integration effort', '1=Required a full rewrite, 5=Integrated with zero modifications');
+        const complexity = await CliHelper.askComplexity();
+        const model = await CliHelper.askQuestion('\nEnter the LLM model name (e.g. claude-3-5-sonnet, gpt-4o):\n> ');
         const promptText = await CliHelper.askQuestion('\nEnter the prompt payload passed to the AI:\n> ');
         const notes = await CliHelper.askQuestion('\nAdd qualitative notes/observations (e.g. logic hallucinations):\n> ');
 
@@ -163,8 +233,14 @@ async function run() {
           correctness,
           completeness,
           effortToIntegrate: effort,
-          notes: notes || undefined
+          notes: notes || undefined,
+          taskComplexity: complexity,
+          llmModelName: model || undefined
         };
+
+        StorageManager.updateSessionSync(lastSession.id, (session) => {
+          session.annotation = lastSession.annotation;
+        }, cwd);
       } else if (choice === 2) {
         const filePath = await CliHelper.askQuestion('\nEnter the path to the chat log file (.json or text):\n> ');
         const parsed = ChatLogParser.parseUserFile(path.resolve(filePath));
@@ -174,26 +250,30 @@ async function run() {
             promptText: parsed.promptText,
             chatLogFile: filePath
           };
+          StorageManager.updateSessionSync(lastSession.id, (session) => {
+            session.annotation = lastSession.annotation;
+          }, cwd);
           console.log('✅ Chat log details parsed and linked successfully.');
         } else {
           console.log('❌ Failed to parse or locate log file.');
         }
       } else if (choice === 3) {
-        lastSession.aiTool = 'none';
-        lastSession.aiToolConfidence = 1.0;
+        StorageManager.updateSessionSync(lastSession.id, (session) => {
+          session.aiTool = 'none';
+          session.aiToolConfidence = 1.0;
+        }, cwd);
         console.log('✅ Updated session to human-only.');
       } else {
         CliHelper.closeInterface();
         process.exit(0);
       }
-
-      StorageManager.saveAllSessions(sessions, cwd);
       
       // Regenerate reports
-      const stats = MetricsAnalyzer.analyze(sessions);
-      ReportGenerator.generateReport(stats, sessions, cwd);
+      const freshSessions = await StorageManager.loadSessions(cwd);
+      const stats = MetricsAnalyzer.analyze(freshSessions);
+      ReportGenerator.generateReport(stats, freshSessions, cwd);
 
-      console.log('\n✅ Annotations saved! Telemetry log DEVTRACE_LOG.md updated.');
+      console.log('\n✅ Annotations saved! Telemetry log updated.');
       CliHelper.closeInterface();
       break;
     }
@@ -241,7 +321,8 @@ async function run() {
 
           try {
             // Git blame output details who last touched every single line
-            const blameOutput = execSync(`git blame --porcelain "${file.path}"`, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+            const result = spawnSync('git', ['blame', '--porcelain', file.path], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+            const blameOutput = result.status === 0 ? result.stdout : '';
             
             // Count lines originating from our commitHash
             const lines = blameOutput.split('\n');
@@ -284,6 +365,20 @@ async function run() {
       break;
     }
 
+    case 'trust': {
+      const cwd = process.cwd();
+      GlobalConfigManager.trustWorkspace(cwd);
+      console.log(`✅ Trusted this workspace. Custom test commands are now allowed to run.`);
+      break;
+    }
+
+    case 'untrust': {
+      const cwd = process.cwd();
+      GlobalConfigManager.untrustWorkspace(cwd);
+      console.log(`✅ Untrusted this workspace. Custom test commands are now blocked from executing.`);
+      break;
+    }
+
     case 'uninstall': {
       const cwd = process.cwd();
       const success = HookManager.uninstallHook(cwd);
@@ -305,11 +400,16 @@ async function run() {
       console.log('\n==== DevTrace-AI Telemetry Status ====');
       console.log(`Project Directory:  ${cwd}`);
       console.log(`Storage Directory:  ${config.storageDir}`);
+      console.log(`Workspace Trust:    ${GlobalConfigManager.isWorkspaceTrusted(cwd) ? '✅ Trusted' : '❌ Untrusted'}`);
       console.log(`Git Hook Mode:      ${config.runTestsAsync ? 'Asynchronous (Background)' : 'Synchronous'}`);
       console.log(`Traced Sessions:    ${sessions.length}`);
       
-      const hookPath = path.join(cwd, '.git', 'hooks', 'post-commit');
-      const hookActive = fs.existsSync(hookPath) && fs.readFileSync(hookPath, 'utf8').includes('DEVTRACE-AI');
+      let hookActive = false;
+      try {
+        const hooksDir = HookManager.getHooksDirectory(cwd);
+        const hookPath = path.join(hooksDir, 'post-commit');
+        hookActive = fs.existsSync(hookPath) && fs.readFileSync(hookPath, 'utf8').includes('DEVTRACE-AI');
+      } catch {}
       console.log(`Git Hook Installed: ${hookActive ? '✅ Active' : '❌ Inactive'}`);
 
       if (sessions.length > 0) {
@@ -322,6 +422,8 @@ async function run() {
       console.log('  report     Force rebuild the DEVTRACE_LOG.md report');
       console.log('  churn      Retroactively analyze code survival rates');
       console.log('  export     Compile session data to CSV');
+      console.log('  trust      Trust this workspace to run custom testCommand');
+      console.log('  untrust    Untrust this workspace');
       console.log('  uninstall  Remove post-commit hook');
       break;
     }
@@ -330,4 +432,5 @@ async function run() {
 
 run().catch(err => {
   console.error(`❌ Unexpected execution error: ${(err as Error).message}`);
+  process.exit(1);
 });

@@ -3,6 +3,7 @@ import * as path from 'path';
 
 export class IgnoreFilter {
   private rules: RegExp[] = [];
+  private projectDir: string;
 
   // Default lockfiles and common ignore paths
   private static defaultPatterns = [
@@ -15,14 +16,19 @@ export class IgnoreFilter {
     '.git/**',
   ];
 
-  constructor(projectDir: string = process.cwd()) {
+  constructor(projectDir: string = process.cwd(), customStorageDir?: string) {
+    this.projectDir = path.resolve(projectDir);
     // 1. Add defaults
     for (const pattern of IgnoreFilter.defaultPatterns) {
       this.rules.push(this.compileGlob(pattern));
     }
 
+    if (customStorageDir) {
+      this.rules.push(this.compileGlob(`${customStorageDir}/**`));
+    }
+
     // 2. Load .devtraceignore if exists
-    const ignorePath = path.join(projectDir, '.devtraceignore');
+    const ignorePath = path.join(this.projectDir, '.devtraceignore');
     if (fs.existsSync(ignorePath)) {
       try {
         const content = fs.readFileSync(ignorePath, 'utf8');
@@ -43,8 +49,12 @@ export class IgnoreFilter {
    * Evaluates if a file path matches ignore rules.
    */
   shouldIgnore(filepath: string): boolean {
+    let relativePath = filepath;
+    if (path.isAbsolute(filepath)) {
+      relativePath = path.relative(this.projectDir, filepath);
+    }
     // Normalize path separators
-    const normalized = filepath.replace(/\\/g, '/');
+    const normalized = relativePath.replace(/\\/g, '/');
     return this.rules.some(rule => rule.test(normalized));
   }
 

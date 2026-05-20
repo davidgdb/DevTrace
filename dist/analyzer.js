@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.MetricsAnalyzer = void 0;
 class MetricsAnalyzer {
     static analyze(sessions) {
+        const byToolStats = {};
+        const byChangeTypeStats = {};
         const stats = {
             totalCommits: sessions.length,
             aiCommits: 0,
@@ -11,12 +13,21 @@ class MetricsAnalyzer {
             avgInsertions: 0,
             avgDeletions: 0,
             reworkRate: 0,
-            byTool: {},
-            byChangeType: {},
+            byTool: byToolStats,
+            byChangeType: byChangeTypeStats,
             timeline: {}
         };
         // Initialize tools
         const tools = ['claude-code', 'gemini-cli', 'cursor', 'copilot', 'ollama', 'other', 'none'];
+        const toolAnnotatedCounts = {
+            'claude-code': 0,
+            'gemini-cli': 0,
+            'cursor': 0,
+            'copilot': 0,
+            'ollama': 0,
+            'other': 0,
+            'none': 0
+        };
         for (const tool of tools) {
             stats.byTool[tool] = {
                 count: 0,
@@ -51,8 +62,12 @@ class MetricsAnalyzer {
                 stats.humanCommits++;
             grandInsertions += s.diff.totalInsertions;
             grandDeletions += s.diff.totalDeletions;
-            // Group by tool
-            const toolStats = stats.byTool[s.aiTool];
+            // Group by tool (safely fallback to 'other' if tool is unrecognized)
+            let toolKey = s.aiTool;
+            if (!stats.byTool[toolKey]) {
+                toolKey = 'other';
+            }
+            const toolStats = stats.byTool[toolKey];
             toolStats.count++;
             toolStats.insertions += s.diff.totalInsertions;
             toolStats.deletions += s.diff.totalDeletions;
@@ -63,15 +78,29 @@ class MetricsAnalyzer {
                     toolStats.testFailures++;
             }
             if (s.annotation) {
-                if (s.annotation.correctness)
+                let hasAnnotation = false;
+                if (s.annotation.correctness !== undefined && s.annotation.correctness !== null) {
                     toolStats.avgCorrectness += s.annotation.correctness;
-                if (s.annotation.completeness)
+                    hasAnnotation = true;
+                }
+                if (s.annotation.completeness !== undefined && s.annotation.completeness !== null) {
                     toolStats.avgCompleteness += s.annotation.completeness;
-                if (s.annotation.effortToIntegrate)
+                    hasAnnotation = true;
+                }
+                if (s.annotation.effortToIntegrate !== undefined && s.annotation.effortToIntegrate !== null) {
                     toolStats.avgEffort += s.annotation.effortToIntegrate;
+                    hasAnnotation = true;
+                }
+                if (hasAnnotation) {
+                    toolAnnotatedCounts[toolKey]++;
+                }
             }
-            // Group by change type
-            const typeStats = stats.byChangeType[s.changeType];
+            // Group by change type (safely fallback to 'unknown' if unrecognized)
+            let typeKey = s.changeType;
+            if (!stats.byChangeType[typeKey]) {
+                typeKey = 'unknown';
+            }
+            const typeStats = stats.byChangeType[typeKey];
             typeStats.count++;
             typeStats.avgInsertions += s.diff.totalInsertions;
             if (isAI)
@@ -106,11 +135,16 @@ class MetricsAnalyzer {
         // Normalize tool averages
         for (const tool of tools) {
             const toolStats = stats.byTool[tool];
-            const count = toolStats.count;
-            if (count > 0) {
-                toolStats.avgCorrectness = parseFloat((toolStats.avgCorrectness / count).toFixed(1));
-                toolStats.avgCompleteness = parseFloat((toolStats.avgCompleteness / count).toFixed(1));
-                toolStats.avgEffort = parseFloat((toolStats.avgEffort / count).toFixed(1));
+            const annotatedCount = toolAnnotatedCounts[tool];
+            if (annotatedCount > 0) {
+                toolStats.avgCorrectness = parseFloat((toolStats.avgCorrectness / annotatedCount).toFixed(1));
+                toolStats.avgCompleteness = parseFloat((toolStats.avgCompleteness / annotatedCount).toFixed(1));
+                toolStats.avgEffort = parseFloat((toolStats.avgEffort / annotatedCount).toFixed(1));
+            }
+            else {
+                toolStats.avgCorrectness = 0;
+                toolStats.avgCompleteness = 0;
+                toolStats.avgEffort = 0;
             }
         }
         // Normalize change type averages
