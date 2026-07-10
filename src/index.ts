@@ -21,6 +21,9 @@ import { Survival30d } from './types';
 import { writeHtmlReport } from './html_report';
 import { writeCardSvg } from './card';
 import { buildDigest, parseSinceDays, writeDigestMarkdown } from './digest';
+import { runClaudeHookCli } from './claude-hooks';
+import { installClaudeHooks, uninstallClaudeHooks, countDevtraceEntries, resolveClaudeSettingsPath } from './claude-hook-install';
+import { correlateCommitWithLedger, TIER2_CONFIDENCE } from './claude-correlate';
 
 /** Human-readable label for an AITool key, used in the reveal box's by-tool breakdown. */
 function toolLabel(tool: AITool): string {
@@ -37,6 +40,17 @@ function toolLabel(tool: AITool): string {
     'none': 'Human'
   };
   return labels[tool] || tool;
+}
+
+/** Best-effort read of the Claude settings.json for before/after summary counts. */
+function readClaudeSettingsForSummary(): Record<string, unknown> {
+  try {
+    const raw = fs.readFileSync(resolveClaudeSettingsPath(), 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -447,8 +461,23 @@ async function run() {
       const commitMeta = GitTracker.getCommitMetadata(currentCommit, cwd);
 
       // Detect AI presence and change classification
-      const aiDetection = AIDetector.detect(currentCommit, filteredDiff, cwd);
+      let aiDetection = AIDetector.detect(currentCommit, filteredDiff, cwd);
       const classification = MetricsClassifier.classify(filteredDiff, commitMeta.message);
+
+      // Tier-2 correlation (T1.4): if the first-party Claude Code hook ledger recorded
+      // edits (since the last commit's watermark) touching files in this commit, and no
+      // tier-1 trailer already matched, upgrade to "instrumented" — trailers stay authoritative.
+      if (aiDetection.tier !== 1) {
+        const correlation = correlateCommitWithLedger(cwd, filteredFiles.map(f => f.path));
+        if (correlation.matched) {
+          aiDetection = {
+            tool: 'claude-code',
+            confidence: TIER2_CONFIDENCE,
+            tier: 2,
+            reasons: [...aiDetection.reasons, `hook:claude-code-ledger (${correlation.matchedFiles.length} file(s) matched)`]
+          };
+        }
+      }
 
       // Attempt auto-parsing of chat/prompt histories
       let autoPromptText = '';
@@ -746,6 +775,36 @@ async function run() {
       break;
     }
 
+    case 'claude-hook': {
+      // Invoked BY Claude Code itself (PostToolUse / SessionStart hook command).
+      // Must never throw, never block, and always exit 0 — see src/claude-hooks.ts.
+      runClaudeHookCli();
+      break;
+    }
+
+    case 'claude-install': {
+      const beforeCount = countDevtraceEntries(readClaudeSettingsForSummary());
+      const result = installClaudeHooks();
+      const afterCount = countDevtraceEntries(result.after);
+      console.log(`\n🔌 Installing Claude Code hook integration (PostToolUse + SessionStart)...`);
+      console.log(`   Settings file: ${result.settingsPath}`);
+      console.log(`   DevTrace hook entries: ${beforeCount} -> ${afterCount}`);
+      console.log(`✅ Claude Code will now report Edit/Write/MultiEdit + session-start events to any initialized DevTrace repo (.devtrace/claude-ledger.jsonl).`);
+      console.log(`   Metadata only — prompt text and file contents are never recorded.`);
+      break;
+    }
+
+    case 'claude-uninstall': {
+      const beforeCount = countDevtraceEntries(readClaudeSettingsForSummary());
+      const result = uninstallClaudeHooks();
+      const afterCount = countDevtraceEntries(result.after);
+      console.log(`\n🔌 Removing Claude Code hook integration...`);
+      console.log(`   Settings file: ${result.settingsPath}`);
+      console.log(`   DevTrace hook entries: ${beforeCount} -> ${afterCount}`);
+      console.log(`✅ Claude Code hook integration removed. Other hooks/settings were left untouched.`);
+      break;
+    }
+
     case 'status':
     default: {
       const config = ConfigManager.loadConfig(cwd);
@@ -791,6 +850,9 @@ async function run() {
       console.log('  trust      Trust this workspace to run custom testCommand');
       console.log('  untrust    Untrust this workspace');
       console.log('  uninstall  Remove post-commit hook');
+      console.log('\nIntegration (first-party Claude Code capture, tier-2 instrumented):');
+      console.log('  claude-install    Install Claude Code hooks (PostToolUse + SessionStart)');
+      console.log('  claude-uninstall  Remove Claude Code hooks');
       break;
     }
   }
