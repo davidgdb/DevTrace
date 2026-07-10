@@ -10,7 +10,7 @@ npx @devtrace-ai/cli init
 **Works today, from source:**
 
 ```bash
-git clone https://github.com/devtrace-ai/cli.git devtrace
+git clone https://github.com/davidgdb/DevTrace.git devtrace
 cd devtrace
 npm install
 npm run build
