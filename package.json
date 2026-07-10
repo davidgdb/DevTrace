@@ -22,9 +22,16 @@
     "trace": "node dist/index.js",
     "test": "node --test dist/tests/*.test.js"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/node": "^20.11.0",
     "typescript": "^5.3.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidgdb/DevTrace.git"
+  },
+  "homepage": "https://github.com/davidgdb/DevTrace",
+  "bugs": {
+    "url": "https://github.com/davidgdb/DevTrace/issues"
   }
 }
