@@ -29,7 +29,7 @@ export type AITool =
   | 'none'; // human-only commit
 
 /** Capture origin */
-export type CaptureMode = 'auto-hook' | 'manual';
+export type CaptureMode = 'auto-hook' | 'manual' | 'retro-scan';
 
 /** Fine-grained diff metrics per file */
 export interface FileDiff {
