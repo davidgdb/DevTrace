@@ -6,21 +6,40 @@ export class HookManager {
   private static HOOK_START_MARKER = '### DEVTRACE-AI START ###';
   private static HOOK_END_MARKER = '### DEVTRACE-AI END ###';
 
+  /**
+   * Resolves an absolute invocation path for the currently-running DevTrace
+   * CLI (node binary + absolute script path). Baking this into the hook at
+   * install time avoids a per-commit `npx` resolution, which hits the
+   * network/registry and silently fails in GUI git clients without a
+   * PATH-aware shell.
+   */
+  private static resolveInvocation(): { execPath: string; scriptPath: string } {
+    const execPath = process.execPath;
+    const scriptPath = path.resolve(require.main?.filename ?? process.argv[1]);
+    return { execPath, scriptPath };
+  }
+
   private static getHookScript(): string {
+    const { execPath, scriptPath } = this.resolveInvocation();
     return [
       this.HOOK_START_MARKER,
       '# DevTrace-AI automatic commit telemetry capture',
       '# Runs asynchronously in background to ensure zero commit delay',
+      '# Invocation path is resolved to an absolute path at install time so',
+      '# this hook never has to shell out to npx (no network/registry hit,',
+      '# works in GUI git clients without PATH hacks).',
       '(',
       '  REPO_DIR="$(git rev-parse --show-toplevel)"',
       '  cd "$REPO_DIR" || exit',
-      '  # Run local compiled CLI or global npx binary depending on directory context',
-      '  if [ -f "dist/index.js" ]; then',
-      '    node dist/index.js post-commit',
+      '  mkdir -p .devtrace',
+      `  if [ -x "${scriptPath}" ] || [ -f "${scriptPath}" ]; then`,
+      `    "${execPath}" "${scriptPath}" post-commit >/dev/null 2>>.devtrace/hook.log`,
+      '  elif [ -f "dist/index.js" ]; then',
+      '    node dist/index.js post-commit >/dev/null 2>>.devtrace/hook.log',
       '  else',
-      '    npx devtrace post-commit',
+      '    npx devtrace post-commit >/dev/null 2>>.devtrace/hook.log',
       '  fi',
-      ') > /dev/null 2>&1 </dev/null &',
+      ') </dev/null &',
       this.HOOK_END_MARKER
     ].join('\n');
   }

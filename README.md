@@ -3,8 +3,7 @@
 [![TypeScript](https://img.shields.io/badge/Language-TypeScript-blue.svg?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
 [![Zero-Dependencies](https://img.shields.io/badge/Dependencies-Zero-green.svg?style=flat-square)](https://www.npmjs.com/)
 [![Build-Status](https://img.shields.io/badge/Build-Passing-brightgreen.svg?style=flat-square)]()
-[![Tests-Status](https://img.shields.io/badge/Tests-100%25--Passing-brightgreen.svg?style=flat-square)]()
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](https://opensource.org/licenses/MIT)
+[![License](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
 
 **DevTrace-AI** is an empirical developer-AI interaction telemetry framework. Written in strict, zero-dependency TypeScript, it captures, processes, and exports structured developer activity logs. Designed specifically for academic research in Human-AI Software Engineering (SWE-AI), it provides researchers with granular metrics on code complexity, LLM model attributes, correctness ratings, and longitudinal code survival rates—all without interrupting local IDE developer workflows.
 
