@@ -1,20 +1,37 @@
 {
-  "name": "devtrace-ai",
+  "name": "@devtrace-ai/cli",
   "version": "1.0.0",
   "description": "Empirical Developer-AI Interaction Telemetry Logger",
   "main": "dist/index.js",
   "type": "commonjs",
   "bin": {
-    "devtrace": "./dist/index.js"
+    "devtrace": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
   },
   "scripts": {
     "build": "tsc",
+    "postbuild": "node -e \"require('fs').chmodSync('dist/index.js', 0o755)\"",
+    "prepare": "npm run build",
     "trace": "node dist/index.js",
-    "test": "node dist/tests/index.js"
+    "test": "node --test dist/tests/*.test.js"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/node": "^20.11.0",
     "typescript": "^5.3.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidgdb/DevTrace.git"
+  },
+  "homepage": "https://github.com/davidgdb/DevTrace",
+  "bugs": {
+    "url": "https://github.com/davidgdb/DevTrace/issues"
   }
 }

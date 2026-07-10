@@ -14,8 +14,274 @@ import { TestRunner } from './test_runner';
 import { CliHelper } from './cli';
 import { ConfigManager, DEFAULT_CONFIG, GlobalConfigManager } from './config';
 import { ChatLogParser } from './chat';
-import { TraceSession } from './types';
+import { TraceSession, AITool } from './types';
 import { MetricsAnalyzer } from './analyzer';
+import { scanCommitHistory, ScannedCommit } from './core/scan';
+import { computeSurvival, survivalRateFor } from './core/survival';
+
+/** Human-readable label for an AITool key, used in the reveal box's by-tool breakdown. */
+function toolLabel(tool: AITool): string {
+  const labels: Record<AITool, string> = {
+    'claude-code': 'Claude',
+    'gemini-cli': 'Gemini',
+    'cursor': 'Cursor',
+    'copilot': 'Copilot',
+    'codex': 'Codex',
+    'aider': 'Aider',
+    'ollama': 'Ollama',
+    'other': 'Other AI',
+    'unknown-ai': 'Unknown AI (heuristic)',
+    'none': 'Human'
+  };
+  return labels[tool] || tool;
+}
+
+/**
+ * Runs the retroactive scan (Pass 1 classification + optional Pass 2 survival), dedupes
+ * against sessions already in the store, batch-writes new sessions, and prints the reveal box.
+ * See docs/plans/04-architecture-audit-build-plan.md §2.3 and 02-product-gtm-plan.md §3 Step 2.
+ */
+async function runRetroScan(cwd: string, opts: { fast: boolean; since: string }): Promise<void> {
+  const config = ConfigManager.loadConfig(cwd);
+  const ignoreFilter = new IgnoreFilter(cwd, config.storageDir);
+
+  console.log(`\n📜 Scanning commit history (since ${opts.since})...`);
+
+  let lastReported = -1;
+  const scanResult = await scanCommitHistory({
+    cwd,
+    since: opts.since,
+    ignoreFilter,
+    onProgress: (n) => {
+      // Throttle: redraw every 50 commits so huge repos don't spam the terminal.
+      if (n > 0 && n !== lastReported && n % 50 === 0) {
+        process.stdout.write(`\r   commits parsed: ${n}`);
+        lastReported = n;
+      }
+    }
+  });
+
+  if (lastReported !== -1) process.stdout.write('\n');
+  console.log(`✅ Parsed ${scanResult.commits.length} commit(s) in window (${scanResult.totalCommitsSeen} seen total).`);
+
+  // Dedupe against sessions already in the store (by commitHash) so re-running init/scan
+  // never double-imports.
+  const existingSessions = await StorageManager.loadSessions(cwd);
+  const existingHashes = new Set(existingSessions.map(s => s.commitHash));
+  const newCommits = scanResult.commits.filter(c => !existingHashes.has(c.commitHash));
+
+  if (newCommits.length === 0 && scanResult.commits.length > 0) {
+    console.log('ℹ️  All commits in this window are already recorded — nothing new to import.');
+  }
+
+  // Pass 2: survival, unless --fast. Computed over ALL window commits (not just new ones)
+  // so a re-run still shows the full reveal; only the storage write below is deduped.
+  let survivingLines = new Map<string, number>();
+  let unknownSurvivalCommits = new Set<string>();
+
+  if (!opts.fast && scanResult.commits.length > 0) {
+    const touchedFiles = new Set<string>();
+    for (const c of scanResult.commits) {
+      for (const f of c.diff.files) {
+        if (!f.isBinary) touchedFiles.add(f.path);
+      }
+    }
+
+    if (touchedFiles.size > 0) {
+      console.log(`\n🔬 Computing survival (git blame HEAD, ${touchedFiles.size} file(s))...`);
+      let lastFilesReported = -1;
+      const survivalResult = await computeSurvival(Array.from(touchedFiles), {
+        cwd,
+        ignoreFilter,
+        onProgress: (blamed, total) => {
+          // Throttle: redraw at most every 25 files (always drawing the final count)
+          // so large repos don't spam the terminal with per-file updates.
+          if (blamed !== lastFilesReported && (blamed % 25 === 0 || blamed === total)) {
+            process.stdout.write(`\r   files blamed: ${blamed}/${total}`);
+            lastFilesReported = blamed;
+          }
+        }
+      });
+      if (lastFilesReported !== -1) process.stdout.write('\n');
+
+      survivingLines = survivalResult.survivingLines;
+      const skippedSet = new Set(survivalResult.skippedFiles);
+      for (const c of scanResult.commits) {
+        if (c.diff.files.some(f => !f.isBinary && skippedSet.has(f.path))) {
+          unknownSurvivalCommits.add(c.commitHash);
+        }
+      }
+      console.log(`✅ Blamed ${survivalResult.filesBlamed} file(s), skipped ${survivalResult.filesSkipped} (size guards or not tracked at HEAD → survival unknown).`);
+    }
+  }
+
+  // Build TraceSessions for the new commits and batch-write.
+  const survivalComputed = !opts.fast;
+  const newSessions: TraceSession[] = newCommits.map((c) =>
+    sessionFromScannedCommit(c, cwd, survivingLines, unknownSurvivalCommits, survivalComputed)
+  );
+
+  // Backfill churn on already-imported window sessions (e.g. imported by a --fast run that
+  // could not measure survival) now that fresh blame data exists.
+  let backfilled = 0;
+  if (survivalComputed) {
+    const byHash = new Map(scanResult.commits.map(c => [c.commitHash, c]));
+    for (const s of existingSessions) {
+      const c = byHash.get(s.commitHash);
+      if (!c || unknownSurvivalCommits.has(c.commitHash)) continue;
+      const rate = survivalRateFor(survivingLines.get(c.commitHash) || 0, c.diff.totalInsertions);
+      if (rate === null) continue;
+      s.churn = {
+        modifiedWithin1Day: false,
+        modifiedWithin7Days: false,
+        modifiedWithin30Days: false,
+        linesReverted: Math.max(0, c.diff.totalInsertions - (survivingLines.get(c.commitHash) || 0)),
+        survivalRate: rate
+      };
+      backfilled++;
+    }
+  }
+
+  if (newSessions.length > 0 || backfilled > 0) {
+    const merged = existingSessions.concat(newSessions);
+    StorageManager.saveAllSessions(merged, cwd);
+
+    const stats = MetricsAnalyzer.analyze(merged);
+    ReportGenerator.generateReport(stats, merged, cwd);
+  }
+
+  printRevealBox(scanResult.commits, survivingLines, unknownSurvivalCommits, opts);
+}
+
+/** Converts one classified ScannedCommit into a persistable TraceSession (source: retro-scan). */
+function sessionFromScannedCommit(
+  c: ScannedCommit,
+  cwd: string,
+  survivingLines: Map<string, number>,
+  unknownSurvivalCommits: Set<string>,
+  survivalComputed: boolean
+): TraceSession {
+  // Never fabricate a survival number: --fast runs (no blame pass) and guard-skipped
+  // commits store no churn at all, which downstream reads as "unknown".
+  const rate = !survivalComputed || unknownSurvivalCommits.has(c.commitHash)
+    ? null
+    : survivalRateFor(survivingLines.get(c.commitHash) || 0, c.diff.totalInsertions);
+
+  return {
+    id: crypto.randomUUID(),
+    version: 1,
+    timestamp: c.authorDate,
+    commitHash: c.commitHash,
+    parentCommitHash: c.parentHash,
+    captureMode: 'retro-scan',
+    aiTool: c.aiTool,
+    aiToolConfidence: c.aiToolConfidence,
+    aiToolTier: c.aiToolTier,
+    branchName: GitTracker.getCurrentBranch(cwd),
+    treeHashBefore: '',
+    treeHashAfter: '',
+    diff: c.diff,
+    changeType: c.changeType,
+    changeTypeConfidence: c.changeTypeConfidence,
+    testResult: null,
+    churn: rate !== null ? {
+      // Windowed 1/7/30-day survival is a Phase-1 refinement (§2.3); Phase 0 only measures
+      // "still attributed to the original commit at HEAD" and must not fabricate windowed booleans.
+      modifiedWithin1Day: false,
+      modifiedWithin7Days: false,
+      modifiedWithin30Days: false,
+      linesReverted: Math.max(0, c.diff.totalInsertions - (survivingLines.get(c.commitHash) || 0)),
+      survivalRate: rate
+    } : undefined
+  };
+}
+
+/** Prints the "reveal" box — the aha-moment number the user did not know and cannot un-know. */
+function printRevealBox(
+  commits: ScannedCommit[],
+  survivingLines: Map<string, number>,
+  unknownSurvivalCommits: Set<string>,
+  opts: { fast: boolean; since: string }
+): void {
+  const total = commits.length;
+  const aiCommits = commits.filter(c => c.aiTool !== 'none');
+  const aiPct = total > 0 ? ((aiCommits.length / total) * 100).toFixed(0) : '0';
+
+  console.log(`\n┌─ Your AI code, ${describeWindow(opts.since)} ─────────────────────────`);
+  console.log(`│   AI-authored commits:        ${aiCommits.length}  (${aiPct}% of ${total} commits)`);
+
+  if (opts.fast) {
+    console.log(`│   Survival rates:              skipped (--fast: numstat-only, no blame)`);
+  } else {
+    const aiSurvival = weightedSurvival(aiCommits, survivingLines, unknownSurvivalCommits);
+    const humanCommits = commits.filter(c => c.aiTool === 'none');
+    const humanSurvival = weightedSurvival(humanCommits, survivingLines, unknownSurvivalCommits);
+
+    console.log(`│   AI lines still at HEAD:      ${fmtPct(aiSurvival)}  ← lines still attributed to their original commit at HEAD`);
+    console.log(`│   Human lines still at HEAD:   ${fmtPct(humanSurvival)}`);
+
+    const byTool = new Map<AITool, ScannedCommit[]>();
+    for (const c of aiCommits) {
+      if (!byTool.has(c.aiTool)) byTool.set(c.aiTool, []);
+      byTool.get(c.aiTool)!.push(c);
+    }
+    if (byTool.size > 0) {
+      console.log(`│   By tool:`);
+      for (const [tool, toolCommits] of byTool.entries()) {
+        const rate = weightedSurvival(toolCommits, survivingLines, unknownSurvivalCommits);
+        const unknownCount = toolCommits.filter(c => unknownSurvivalCommits.has(c.commitHash)).length;
+        const unknownNote = unknownCount > 0 ? `, ${unknownCount} unknown` : '';
+        console.log(`│      ${toolLabel(tool).padEnd(12)} ${fmtPct(rate)} survival  (${toolCommits.length} commit${toolCommits.length === 1 ? '' : 's'}${unknownNote})`);
+      }
+    }
+
+    let rewrittenLines = 0;
+    for (const c of aiCommits) {
+      if (unknownSurvivalCommits.has(c.commitHash)) continue;
+      const surviving = survivingLines.get(c.commitHash) || 0;
+      rewrittenLines += Math.max(0, c.diff.totalInsertions - surviving);
+    }
+    console.log(`│   AI lines rewritten since:    ~${rewrittenLines.toLocaleString()}`);
+  }
+
+  console.log(`└──────────────────────────────────────────────────────────────`);
+  console.log(`  → devtrace status         see traced session count`);
+  console.log(`  → devtrace report         full breakdown (DEVTRACE_LOG.md)`);
+  console.log(`  → devtrace churn          re-run windowed survival later`);
+  console.log(`\n🎉 Setup complete! DevTrace-AI will now automatically record metadata on every commit in the background.`);
+}
+
+function describeWindow(since: string): string {
+  const daysMatch = /^(\d+) days ago$/.exec(since);
+  return daysMatch ? `last ${daysMatch[1]} days` : `since ${since}`;
+}
+
+function fmtPct(rate: number | null): string {
+  if (rate === null) return 'unknown';
+  return `${(rate * 100).toFixed(0)}%`;
+}
+
+/** Insertion-weighted average survival rate across a set of commits, excluding unknowns. */
+function weightedSurvival(
+  commits: ScannedCommit[],
+  survivingLines: Map<string, number>,
+  unknownSurvivalCommits: Set<string>
+): number | null {
+  let totalInsertions = 0;
+  let totalSurviving = 0;
+  let anyKnown = false;
+
+  for (const c of commits) {
+    if (unknownSurvivalCommits.has(c.commitHash)) continue;
+    if (c.diff.totalInsertions <= 0) continue;
+    anyKnown = true;
+    totalInsertions += c.diff.totalInsertions;
+    totalSurviving += Math.min(c.diff.totalInsertions, survivingLines.get(c.commitHash) || 0);
+  }
+
+  if (!anyKnown || totalInsertions === 0) return null;
+  return totalSurviving / totalInsertions;
+}
 
 async function run() {
   const args = process.argv.slice(2);
@@ -38,7 +304,7 @@ async function run() {
   switch (command) {
     case 'init': {
       console.log('\n🚀 Initializing DevTrace-AI Empirical Logging Framework...');
-      
+
       // Save configuration
       ConfigManager.saveConfig(DEFAULT_CONFIG, cwd);
       console.log(`✅ Configuration saved to: devtrace.config.json`);
@@ -59,7 +325,30 @@ async function run() {
         process.exit(1);
       }
 
-      console.log('\n🎉 Setup complete! DevTrace-AI will now automatically record metadata on every commit in the background.');
+      // Retroactive scan: the aha-moment. Parse --fast and --since <n>d.
+      const fast = args.includes('--fast');
+      const sinceFlagIdx = args.indexOf('--since');
+      let sinceArg = '90 days ago';
+      if (sinceFlagIdx !== -1 && args[sinceFlagIdx + 1]) {
+        const raw = args[sinceFlagIdx + 1];
+        const daysMatch = /^(\d+)d$/.exec(raw);
+        sinceArg = daysMatch ? `${daysMatch[1]} days ago` : raw;
+      }
+
+      await runRetroScan(cwd, { fast, since: sinceArg });
+      break;
+    }
+
+    case 'scan': {
+      const fast = args.includes('--fast');
+      const sinceFlagIdx = args.indexOf('--since');
+      let sinceArg = '90 days ago';
+      if (sinceFlagIdx !== -1 && args[sinceFlagIdx + 1]) {
+        const raw = args[sinceFlagIdx + 1];
+        const daysMatch = /^(\d+)d$/.exec(raw);
+        sinceArg = daysMatch ? `${daysMatch[1]} days ago` : raw;
+      }
+      await runRetroScan(cwd, { fast, since: sinceArg });
       break;
     }
 
@@ -144,6 +433,7 @@ async function run() {
         captureMode: 'auto-hook',
         aiTool: aiDetection.tool,
         aiToolConfidence: aiDetection.confidence,
+        aiToolTier: aiDetection.tier,
         branchName: GitTracker.getCurrentBranch(cwd),
         treeHashBefore: GitTracker.getTreeHash(parentCommit, cwd),
         treeHashAfter: GitTracker.getTreeHash(currentCommit, cwd),
@@ -220,7 +510,8 @@ async function run() {
       console.log(`\n================ Annotating Session ================`);
       console.log(`Commit:  ${lastSession.commitHash.substring(0, 8)} [${lastSession.branchName}]`);
       console.log(`Files:   ${lastSession.diff.filesChanged} files changed (+${lastSession.diff.totalInsertions}/-${lastSession.diff.totalDeletions})`);
-      console.log(`AI Tool: ${lastSession.aiTool} (Confidence: ${(lastSession.aiToolConfidence * 100).toFixed(0)}%)`);
+      const tierLabel = lastSession.aiToolTier !== undefined ? ` [tier ${lastSession.aiToolTier}]` : '';
+      console.log(`AI Tool: ${lastSession.aiTool} (Confidence: ${(lastSession.aiToolConfidence * 100).toFixed(0)}%)${tierLabel}`);
       console.log(`Type:    ${lastSession.changeType}`);
 
       const choice = await CliHelper.askChoice('What would you like to annotate?', [
@@ -271,7 +562,8 @@ async function run() {
       } else if (choice === 3) {
         StorageManager.updateSessionSync(lastSession.id, (session) => {
           session.aiTool = 'none';
-          session.aiToolConfidence = 1.0;
+          session.aiToolConfidence = 1.0; // manually confirmed by the developer, not a heuristic guess
+          session.aiToolTier = 1;
         }, cwd);
         console.log('✅ Updated session to human-only.');
       } else {
@@ -421,7 +713,8 @@ async function run() {
       }
       
       console.log('\nAvailable Subcommands:');
-      console.log('  init       Install hook and default config');
+      console.log('  init       Install hook, default config, and run the retroactive scan');
+      console.log('  scan       Re-run the retroactive scan only (--fast, --since <n>d)');
       console.log('  annotate   Rate and annotate the last session');
       console.log('  report     Force rebuild the DEVTRACE_LOG.md report');
       console.log('  churn      Retroactively analyze code survival rates');
