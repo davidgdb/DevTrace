@@ -1,7 +1,17 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { ConfigManager } from './config';
-import { TraceSession } from './types';
+import { Survival30d, TraceSession } from './types';
+
+/**
+ * CSV cell for windowed 30-day survival: a bare ratio when measured, or one of the honest
+ * non-numeric labels otherwise — never a fabricated 0/false for "window still open".
+ */
+function formatSurvival30d(survival30d: Survival30d | undefined): string {
+  if (!survival30d) return '';
+  if (survival30d.status === 'measured') return survival30d.rate.toFixed(4);
+  return survival30d.status; // 'window-open' | 'unknown'
+}
 
 export class StorageManager {
   private static CURRENT_VERSION = 1;
@@ -236,6 +246,7 @@ export class StorageManager {
       'effortToIntegrate',
       'promptText',
       'survivalRate',
+      'survival30d',
       'taskComplexity',
       'llmModelName',
       'notes'
@@ -283,6 +294,7 @@ export class StorageManager {
         [annotation && annotation.effortToIntegrate ? annotation.effortToIntegrate : '', false],
         [annotation && annotation.promptText ? annotation.promptText : '', true],
         [churn && churn.survivalRate !== undefined ? churn.survivalRate : '', false],
+        [formatSurvival30d(churn?.survival30d), false],
         [annotation && annotation.taskComplexity ? annotation.taskComplexity : '', true],
         [annotation && annotation.llmModelName ? annotation.llmModelName : '', true],
         [annotation && annotation.notes ? annotation.notes : '', true]
