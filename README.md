@@ -45,7 +45,7 @@ DevTrace is trailer-first: it only claims high confidence when git gives it hard
 | Tier | Meaning | Confidence | Basis |
 |---|---|---|---|
 | 1 — Confirmed | Commit trailer / co-author line (e.g. `Claude`, `Cursor`, `Copilot-Agent-Logs-Url`) | 0.95 | Fact, not inference |
-| 2 — Corroborated | Reserved for future hook/OTel-instrumented capture | — | Not implemented yet |
+| 2 — Instrumented | DevTrace's own Claude Code hook observed the edits behind the commit (`devtrace claude-install`) | 0.85 | Observed generation, not vendor-attested |
 | 3 — Heuristic | Commit velocity (<45s after parent, >20 lines) or greenfield diff shape (150+ insertions, 0 deletions) | capped at 0.5, labeled `unknown-ai` | Weak prior, never proof |
 | 0 — Unknown | No signal either way | 0.3 | Honest "we don't know" — never fabricated as human |
 
@@ -62,12 +62,15 @@ DevTrace is trailer-first: it only claims high confidence when git gives it hard
 | `devtrace init` | Install the git hook, write default config, run the retroactive scan |
 | `devtrace scan [--fast] [--since <n>d]` | Re-run the retroactive scan only. `--fast` skips the git-blame survival pass (numstat-only); `--since 30d` narrows the window (default 90 days) |
 | `devtrace status` | Show trust state, hook status, and traced session count (also the default with no subcommand) |
-| `devtrace report` | Force-rebuild `DEVTRACE_LOG.md` |
+| `devtrace report [--out <path>]` | Rebuild `DEVTRACE_LOG.md` and generate a self-contained HTML report (`.devtrace/report.html`) |
+| `devtrace card [--out <path>]` | Generate a shareable SVG scorecard (`.devtrace/card.svg`, social-card ratio) |
+| `devtrace digest [--since <n>d]` | Print + write a markdown digest of the last 7 days (`.devtrace/digest.md`) |
 | `devtrace churn` | Retroactively recompute code survival rates via `git blame` |
 | `devtrace export` | Export the session dataset to CSV (injection-sanitized) |
 | `devtrace annotate [--id <id>] [--correctness N] [--completeness N] [--effort N] [--prompt ...] [--notes ...] [--model ...] [--complexity ...]` | Rate/annotate the last session, or mark it human-only |
 | `devtrace trust` / `devtrace untrust` | Allow or block this workspace from running its configured test command on commit |
 | `devtrace uninstall` | Remove the post-commit hook |
+| `devtrace claude-install` / `claude-uninstall` | Add/remove the Claude Code hook integration (tier-2 capture, metadata only — never prompt text) |
 
 ## Status
 
@@ -77,10 +80,11 @@ DevTrace is trailer-first: it only claims high confidence when git gives it hard
 
 Zero runtime dependencies. Not yet published to npm.
 
+30-day windowed survival is measured honestly: commits younger than 30 days report "window still open", never a fabricated number.
+
 ## Roadmap (planned, not yet built)
 
-- Shareable scorecard card (image/link export of your reveal box)
-- 30-day windowed survival (currently only "still at HEAD" is measured; 1/7/30-day windows are placeholders)
+- PNG export for the scorecard card (WASM rasterizer, opt-in — the core stays zero-dependency)
 - Team dashboard across multiple repos/contributors
 
 ## Contributing
