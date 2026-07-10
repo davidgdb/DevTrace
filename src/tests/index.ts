@@ -1,9 +1,10 @@
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { GitTracker } from '../git';
 import { IgnoreFilter } from '../ignore';
 import { AIDetector } from '../detector';
+import { TrailerParser } from '../capture/trailers';
 import { StorageManager } from '../storage';
 import { MetricsAnalyzer } from '../analyzer';
 import { ReportGenerator } from '../reporter';
@@ -60,7 +61,11 @@ async function runTests() {
     const mockCode = Array(25).fill('console.log("hello");').join('\n') + '\n';
     fs.writeFileSync(path.join(TEST_REPO_DIR, 'index.ts'), mockCode);
     fs.writeFileSync(path.join(TEST_REPO_DIR, 'secret.key'), '123456');
-    execSync('git add . && git commit -m "Add index file and cursor AI key"', { cwd: TEST_REPO_DIR });
+    execSync('git add .', { cwd: TEST_REPO_DIR });
+    execFileSync('git', [
+      'commit', '-m',
+      'Add index file and cursor AI key\n\nCo-authored-by: Cursor <cursoragent@cursor.com>'
+    ], { cwd: TEST_REPO_DIR });
     const commit2 = GitTracker.resolveRef('HEAD', TEST_REPO_DIR)!;
 
     const diff = GitTracker.getDiff(commit1, commit2, TEST_REPO_DIR);
@@ -113,7 +118,8 @@ async function runTests() {
     console.log('🏃 Testing AIDetector Heuristics...');
     const aiCheck = AIDetector.detect(commit2, diff, TEST_REPO_DIR);
     assert(aiCheck.tool === 'cursor', `Expected tool 'cursor', got '${aiCheck.tool}'`);
-    assert(aiCheck.confidence >= 0.7, 'Expected confidence score >= 0.7');
+    assert(aiCheck.confidence >= 0.9, 'Expected confidence score >= 0.9 for trailer-confirmed detection');
+    assert(aiCheck.tier === 1, `Expected tier 1 (confirmed), got ${aiCheck.tier}`);
     console.log('✅ AIDetector verified.');
 
     // 8. Test Change Type Classification
@@ -212,6 +218,122 @@ async function runTests() {
     const reportFile = ReportGenerator.generateReport(stats, concurrentLoaded, TEST_REPO_DIR);
     assert(fs.existsSync(reportFile), 'Markdown report file should be written');
     console.log('✅ MetricsAnalyzer and ReportGenerator verified.');
+
+    // ===================================================================
+    // T0.5 — Trailer-first tiered AI detection (new block, added by T0.5)
+    // ===================================================================
+    console.log('\n🏃 [T0.5] Testing TrailerParser (pure, synthetic inputs)...');
+
+    // Claude Code: Co-Authored-By trailer, case-insensitive key
+    const claudeMatches = TrailerParser.parse(
+      'Add feature\n\nCo-Authored-By: Claude <noreply@anthropic.com>'
+    );
+    assert(claudeMatches.length === 1 && claudeMatches[0].tool === 'claude-code', 'Claude trailer should match claude-code');
+    assert(claudeMatches[0].pattern === 'trailer:claude-code', `Expected pattern trailer:claude-code, got ${claudeMatches[0].pattern}`);
+
+    // Claude Code: "Generated with Claude Code" line (no formal trailer)
+    const claudeGenMatches = TrailerParser.parse('Fix bug\n\n🤖 Generated with Claude Code');
+    assert(claudeGenMatches.some(m => m.tool === 'claude-code'), 'Generated-with-Claude-Code line should match claude-code');
+
+    // Copilot: bot-email co-authored-by trailer
+    const copilotMatches = TrailerParser.parse(
+      'Implement thing\n\nCo-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>'
+    );
+    assert(copilotMatches.some(m => m.tool === 'copilot'), 'Copilot bot-email trailer should match copilot');
+
+    // Copilot: Agent-Logs-Url trailer (agent mode)
+    const copilotAgentMatches = TrailerParser.parse('Refactor\n\nAgent-Logs-Url: https://example.com/logs/123');
+    assert(copilotAgentMatches.some(m => m.tool === 'copilot'), 'Agent-Logs-Url trailer should match copilot');
+
+    // Cursor trailer
+    const cursorMatches = TrailerParser.parse(
+      'Update docs\n\nCo-authored-by: Cursor <cursoragent@cursor.com>'
+    );
+    assert(cursorMatches.some(m => m.tool === 'cursor'), 'Cursor trailer should match cursor');
+
+    // Codex: unverified-pattern reason
+    const codexMatches = TrailerParser.parse(
+      'Add tests\n\nCo-authored-by: Codex <noreply@openai.com>'
+    );
+    assert(codexMatches.some(m => m.tool === 'codex' && m.pattern === 'unverified-pattern'), 'Codex trailer should match codex with unverified-pattern');
+
+    // Aider: author-name suffix convention (requires author name passed in)
+    const aiderSuffixMatches = TrailerParser.parse('Quick fix', 'Jane Doe (aider)');
+    assert(aiderSuffixMatches.some(m => m.tool === 'aider'), 'Aider author-name suffix should match aider');
+
+    // Aider: message prefix convention
+    const aiderPrefixMatches = TrailerParser.parse('aider: refactor module');
+    assert(aiderPrefixMatches.some(m => m.tool === 'aider'), 'Aider message-prefix convention should match aider');
+
+    // Assisted-by: agent:model trailer, model extraction
+    const assistedMatches = TrailerParser.parse('Improve perf\n\nAssisted-by: claude:opus-4.6');
+    assert(assistedMatches.length === 1 && assistedMatches[0].tool === 'claude-code', 'Assisted-by should resolve agent token to claude-code');
+    assert(assistedMatches[0].model === 'opus-4.6', `Expected model opus-4.6, got ${assistedMatches[0].model}`);
+
+    // No signal
+    const noMatches = TrailerParser.parse('Just a normal commit message with no trailers');
+    assert(noMatches.length === 0, 'Plain commit message should produce no trailer matches');
+
+    console.log('✅ TrailerParser verified.');
+
+    console.log('🏃 [T0.5] Testing AIDetector tiered confidence...');
+
+    // Tier 1: trailer-confirmed Claude commit → claude-code, confidence >= 0.9, tier 1
+    fs.writeFileSync(path.join(TEST_REPO_DIR, 'trailer-claude.txt'), 'x'.repeat(5));
+    execSync('git add .', { cwd: TEST_REPO_DIR });
+    execFileSync('git', [
+      'commit', '-m',
+      'Add trailer-claude fixture\n\nCo-Authored-By: Claude <noreply@anthropic.com>'
+    ], { cwd: TEST_REPO_DIR });
+    const trailerClaudeCommit = GitTracker.resolveRef('HEAD', TEST_REPO_DIR)!;
+    const trailerClaudeParent = GitTracker.resolveRef('HEAD~1', TEST_REPO_DIR)!;
+    const trailerClaudeDiff = GitTracker.getDiff(trailerClaudeParent, trailerClaudeCommit, TEST_REPO_DIR);
+    const trailerClaudeResult = AIDetector.detect(trailerClaudeCommit, trailerClaudeDiff, TEST_REPO_DIR);
+    assert(trailerClaudeResult.tool === 'claude-code', `Expected claude-code, got ${trailerClaudeResult.tool}`);
+    assert(trailerClaudeResult.confidence >= 0.9, `Expected confidence >= 0.9, got ${trailerClaudeResult.confidence}`);
+    assert(trailerClaudeResult.tier === 1, `Expected tier 1, got ${trailerClaudeResult.tier}`);
+    assert(trailerClaudeResult.reasons.some(r => r.startsWith('trailer:')), 'Reasons should name the trailer signal');
+
+    // Tier 3: velocity-only heuristic (rapid commit, no trailer) → unknown-ai, tier 3, confidence <= 0.5
+    const veloBase = new Date();
+    const veloParentDate = new Date(veloBase.getTime() - 10 * 1000).toISOString(); // 10s before child
+    fs.writeFileSync(path.join(TEST_REPO_DIR, 'velo-parent.txt'), 'seed\n');
+    execSync('git add .', { cwd: TEST_REPO_DIR });
+    execFileSync('git', ['commit', '-m', 'Velocity parent commit'], {
+      cwd: TEST_REPO_DIR,
+      env: { ...process.env, GIT_AUTHOR_DATE: veloParentDate, GIT_COMMITTER_DATE: veloParentDate }
+    });
+    const veloParentCommit = GitTracker.resolveRef('HEAD', TEST_REPO_DIR)!;
+
+    const veloChildDate = veloBase.toISOString();
+    const veloLines = Array(25).fill('console.log("velocity");').join('\n') + '\n';
+    fs.writeFileSync(path.join(TEST_REPO_DIR, 'velo-child.txt'), veloLines);
+    execSync('git add .', { cwd: TEST_REPO_DIR });
+    execFileSync('git', ['commit', '-m', 'Velocity child commit, no trailer'], {
+      cwd: TEST_REPO_DIR,
+      env: { ...process.env, GIT_AUTHOR_DATE: veloChildDate, GIT_COMMITTER_DATE: veloChildDate }
+    });
+    const veloChildCommit = GitTracker.resolveRef('HEAD', TEST_REPO_DIR)!;
+    const veloDiff = GitTracker.getDiff(veloParentCommit, veloChildCommit, TEST_REPO_DIR);
+    const veloResult = AIDetector.detect(veloChildCommit, veloDiff, TEST_REPO_DIR);
+    assert(veloResult.tier === 3, `Expected tier 3 (heuristic), got ${veloResult.tier}`);
+    assert(veloResult.confidence <= 0.5, `Expected confidence <= 0.5 for heuristic-only signal, got ${veloResult.confidence}`);
+    assert(veloResult.reasons.some(r => r.startsWith('heuristic:velocity')), 'Reasons should name heuristic:velocity');
+
+    // Tier 0: no-signal commit → none, confidence <= 0.3 (regression test for the fabricated-1.0 bug)
+    fs.writeFileSync(path.join(TEST_REPO_DIR, 'no-signal.txt'), 'small change\n');
+    execSync('git add .', { cwd: TEST_REPO_DIR });
+    execFileSync('git', ['commit', '-m', 'A plain human commit with no AI signal whatsoever'], { cwd: TEST_REPO_DIR });
+    const noSignalCommit = GitTracker.resolveRef('HEAD', TEST_REPO_DIR)!;
+    const noSignalParent = GitTracker.resolveRef('HEAD~1', TEST_REPO_DIR)!;
+    const noSignalDiff = GitTracker.getDiff(noSignalParent, noSignalCommit, TEST_REPO_DIR);
+    const noSignalResult = AIDetector.detect(noSignalCommit, noSignalDiff, TEST_REPO_DIR);
+    assert(noSignalResult.tool === 'none', `Expected tool 'none', got ${noSignalResult.tool}`);
+    assert(noSignalResult.tier === 0, `Expected tier 0, got ${noSignalResult.tier}`);
+    assert(noSignalResult.confidence <= 0.3, `Expected confidence <= 0.3 (not fabricated 1.0), got ${noSignalResult.confidence}`);
+
+    console.log('✅ AIDetector tiered confidence verified.');
+    // =========================== end T0.5 block ===========================
 
     console.log('\n🎉 ALL TESTS PASSED SUCCESSFULLY! 100% of integration checks validated.');
   } catch (error) {

@@ -144,6 +144,7 @@ async function run() {
         captureMode: 'auto-hook',
         aiTool: aiDetection.tool,
         aiToolConfidence: aiDetection.confidence,
+        aiToolTier: aiDetection.tier,
         branchName: GitTracker.getCurrentBranch(cwd),
         treeHashBefore: GitTracker.getTreeHash(parentCommit, cwd),
         treeHashAfter: GitTracker.getTreeHash(currentCommit, cwd),
@@ -220,7 +221,8 @@ async function run() {
       console.log(`\n================ Annotating Session ================`);
       console.log(`Commit:  ${lastSession.commitHash.substring(0, 8)} [${lastSession.branchName}]`);
       console.log(`Files:   ${lastSession.diff.filesChanged} files changed (+${lastSession.diff.totalInsertions}/-${lastSession.diff.totalDeletions})`);
-      console.log(`AI Tool: ${lastSession.aiTool} (Confidence: ${(lastSession.aiToolConfidence * 100).toFixed(0)}%)`);
+      const tierLabel = lastSession.aiToolTier !== undefined ? ` [tier ${lastSession.aiToolTier}]` : '';
+      console.log(`AI Tool: ${lastSession.aiTool} (Confidence: ${(lastSession.aiToolConfidence * 100).toFixed(0)}%)${tierLabel}`);
       console.log(`Type:    ${lastSession.changeType}`);
 
       const choice = await CliHelper.askChoice('What would you like to annotate?', [
@@ -271,7 +273,8 @@ async function run() {
       } else if (choice === 3) {
         StorageManager.updateSessionSync(lastSession.id, (session) => {
           session.aiTool = 'none';
-          session.aiToolConfidence = 1.0;
+          session.aiToolConfidence = 1.0; // manually confirmed by the developer, not a heuristic guess
+          session.aiToolTier = 1;
         }, cwd);
         console.log('✅ Updated session to human-only.');
       } else {

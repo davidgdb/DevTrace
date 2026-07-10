@@ -21,8 +21,11 @@ export type AITool =
   | 'gemini-cli'
   | 'cursor'
   | 'copilot'
+  | 'codex'
+  | 'aider'
   | 'ollama'
   | 'other'
+  | 'unknown-ai' // heuristic-only signal fired but tool identity is a guess (tier 3)
   | 'none'; // human-only commit
 
 /** Capture origin */
@@ -81,6 +84,7 @@ export interface TraceSession {
   captureMode: CaptureMode;
   aiTool: AITool;
   aiToolConfidence: number;   // 0-1, how confident the detection is
+  aiToolTier?: 0 | 1 | 2 | 3; // confidence tier: 1=confirmed, 2=corroborated (reserved), 3=heuristic, 0=unknown. Optional for backward compat with older session records.
 
   // Git state
   treeHashBefore: TreeHash;

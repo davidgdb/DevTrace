@@ -50,14 +50,17 @@ export class MetricsAnalyzer {
     };
 
     // Initialize tools
-    const tools: AITool[] = ['claude-code', 'gemini-cli', 'cursor', 'copilot', 'ollama', 'other', 'none'];
+    const tools: AITool[] = ['claude-code', 'gemini-cli', 'cursor', 'copilot', 'codex', 'aider', 'ollama', 'other', 'unknown-ai', 'none'];
     const toolAnnotatedCounts: Record<AITool, number> = {
       'claude-code': 0,
       'gemini-cli': 0,
       'cursor': 0,
       'copilot': 0,
+      'codex': 0,
+      'aider': 0,
       'ollama': 0,
       'other': 0,
+      'unknown-ai': 0,
       'none': 0
     };
 
