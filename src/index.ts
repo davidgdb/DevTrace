@@ -18,6 +18,9 @@ import { MetricsAnalyzer } from './analyzer';
 import { scanCommitHistory, ScannedCommit } from './core/scan';
 import { computeSurvival, computeWindowedSurvival, survivalRateFor, WindowedCommitInput } from './core/survival';
 import { Survival30d } from './types';
+import { writeHtmlReport } from './html_report';
+import { writeCardSvg } from './card';
+import { buildDigest, parseSinceDays, writeDigestMarkdown } from './digest';
 
 /** Human-readable label for an AITool key, used in the reveal box's by-tool breakdown. */
 function toolLabel(tool: AITool): string {
@@ -617,8 +620,44 @@ async function run() {
     case 'report': {
       const sessions = await StorageManager.loadSessions(cwd);
       const stats = MetricsAnalyzer.analyze(sessions);
+
+      // Keep the existing markdown telemetry log in sync (unchanged behavior)...
       const reportFile = ReportGenerator.generateReport(stats, sessions, cwd);
       console.log(`✅ Telemetry report compiled: ${reportFile}`);
+
+      // ...and additionally produce the self-contained HTML report (Phase 1 §2.5).
+      const outFlagIdx = args.indexOf('--out');
+      const outPath = outFlagIdx !== -1 && args[outFlagIdx + 1] ? args[outFlagIdx + 1] : undefined;
+      const htmlFile = writeHtmlReport(stats, sessions, cwd, outPath);
+      console.log(`✅ HTML report generated: ${htmlFile}`);
+      break;
+    }
+
+    case 'card': {
+      const sessions = await StorageManager.loadSessions(cwd);
+      const pngFlagIdx = args.indexOf('--png');
+      if (pngFlagIdx !== -1) {
+        console.log('PNG export coming soon — render the SVG at https://svgtopng.com or use any SVG converter.');
+      }
+
+      const outFlagIdx = args.indexOf('--out');
+      const outPath = outFlagIdx !== -1 && args[outFlagIdx + 1] ? args[outFlagIdx + 1] : undefined;
+      const cardFile = writeCardSvg(sessions, cwd, outPath);
+      console.log(`✅ Scorecard SVG generated: ${cardFile}`);
+      break;
+    }
+
+    case 'digest': {
+      const sessions = await StorageManager.loadSessions(cwd);
+      const sinceFlagIdx = args.indexOf('--since');
+      const sinceArg = sinceFlagIdx !== -1 && args[sinceFlagIdx + 1] ? args[sinceFlagIdx + 1] : undefined;
+      const days = parseSinceDays(sinceArg);
+
+      const digest = buildDigest(sessions, days);
+      console.log(`\n${digest.text}`);
+
+      const digestFile = writeDigestMarkdown(digest.markdown, cwd);
+      console.log(`\n✅ Digest written: ${digestFile}`);
       break;
     }
 
@@ -744,7 +783,9 @@ async function run() {
       console.log('  init       Install hook, default config, and run the retroactive scan');
       console.log('  scan       Re-run the retroactive scan only (--fast, --since <n>d)');
       console.log('  annotate   Rate and annotate the last session');
-      console.log('  report     Force rebuild the DEVTRACE_LOG.md report');
+      console.log('  report     Rebuild DEVTRACE_LOG.md + self-contained HTML report (--out <path>)');
+      console.log('  card       Generate a shareable SVG scorecard (--out <path>)');
+      console.log('  digest     Print + write a digest of recent activity (--since <n>d, default 7d)');
       console.log('  churn      Retroactively analyze code survival rates');
       console.log('  export     Compile session data to CSV');
       console.log('  trust      Trust this workspace to run custom testCommand');
