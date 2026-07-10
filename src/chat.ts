@@ -2,6 +2,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { ClaudeCaptureSource } from './capture/claude';
 
 export interface ChatMessage {
   role: 'user' | 'assistant';
@@ -59,32 +60,24 @@ export class ChatLogParser {
   }
 
   /**
-   * Automatically attempts to parse the latest Claude Code session from ~/.claude/conversations/
+   * Automatically attempts to parse the latest Claude Code session transcript
+   * for the current repo. Delegates to ClaudeCaptureSource (src/capture/claude.ts),
+   * which reads the real transcript location: ~/.claude/projects/<slugified-cwd>/*.jsonl,
+   * correlated to `cwd` so unrelated projects' sessions never leak in here.
+   *
+   * `cwd` defaults to process.cwd() to preserve the previous call signature
+   * (index.ts calls this with no arguments).
    */
-  static parseLatestClaudeCode(homeDir: string = process.env.HOME || process.env.USERPROFILE || ''): ChatSession | null {
-    if (!homeDir) return null;
-    
-    const conversationsDir = path.join(homeDir, '.claude', 'conversations');
-    if (!fs.existsSync(conversationsDir)) {
-      return null;
-    }
-
+  static parseLatestClaudeCode(cwd: string = process.cwd()): ChatSession | null {
     try {
-      const files = fs.readdirSync(conversationsDir)
-        .filter(f => f.endsWith('.json'))
-        .map(f => ({
-          name: f,
-          path: path.join(conversationsDir, f),
-          mtime: fs.statSync(path.join(conversationsDir, f)).mtime.getTime()
-        }));
+      const source = new ClaudeCaptureSource();
+      const result = source.getLatestPrompt(cwd);
+      if (!result) return null;
 
-      if (files.length === 0) return null;
-
-      // Sort by modified time descending (newest first)
-      files.sort((a, b) => b.mtime - a.mtime);
-      const newestFile = files[0].path;
-
-      return this.parseUserFile(newestFile);
+      return {
+        promptText: result.promptText,
+        conversation: [{ role: 'user', text: result.promptText }]
+      };
     } catch (error) {
       console.warn(`[DevTrace] Failed to parse Claude Code chat logs: ${(error as Error).message}`);
       return null;

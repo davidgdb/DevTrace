@@ -10,8 +10,10 @@ import { MetricsAnalyzer } from '../analyzer';
 import { ReportGenerator } from '../reporter';
 import { MetricsClassifier } from '../metrics';
 import { GlobalConfigManager } from '../config';
+import { ClaudeCaptureSource, slugifyCwd } from '../capture/claude';
 
 const TEST_REPO_DIR = path.join(process.cwd(), 'temp_test_git_repo');
+const CLAUDE_FIXTURE_DIR = path.join(process.cwd(), 'temp_test_claude_projects');
 
 function setupTestRepo(): void {
   if (fs.existsSync(TEST_REPO_DIR)) {
@@ -29,6 +31,52 @@ function cleanTestRepo(): void {
   if (fs.existsSync(TEST_REPO_DIR)) {
     fs.rmSync(TEST_REPO_DIR, { recursive: true, force: true });
   }
+}
+
+function cleanClaudeFixtures(): void {
+  if (fs.existsSync(CLAUDE_FIXTURE_DIR)) {
+    fs.rmSync(CLAUDE_FIXTURE_DIR, { recursive: true, force: true });
+  }
+}
+
+/** Writes a minimal, realistic Claude Code transcript JSONL fixture file. */
+function writeClaudeTranscript(filePath: string, opts: {
+  sessionId: string;
+  userPrompt: string;
+  model?: string;
+  timestampBase?: number;
+  extraLines?: string[];
+}): void {
+  const ts0 = opts.timestampBase ?? Date.now();
+  const lines: string[] = [];
+
+  lines.push(JSON.stringify({
+    type: 'user',
+    message: { role: 'user', content: opts.userPrompt },
+    sessionId: opts.sessionId,
+    timestamp: new Date(ts0).toISOString(),
+    cwd: '/irrelevant/for/fixture'
+  }));
+
+  if (opts.model) {
+    lines.push(JSON.stringify({
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        model: opts.model,
+        content: [{ type: 'text', text: 'A response.' }]
+      },
+      sessionId: opts.sessionId,
+      timestamp: new Date(ts0 + 1000).toISOString()
+    }));
+  }
+
+  if (opts.extraLines) {
+    lines.push(...opts.extraLines);
+  }
+
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, lines.join('\n') + '\n');
 }
 
 async function runTests() {
@@ -335,12 +383,123 @@ async function runTests() {
     console.log('✅ AIDetector tiered confidence verified.');
     // =========================== end T0.5 block ===========================
 
+    // ===================================================================
+    // T0.4 — Claude Code capture: transcript path, JSONL parsing, repo
+    // correlation (fixture-driven, no real home-dir access)
+    // ===================================================================
+    console.log('\n🏃 [T0.4] Testing slugifyCwd()...');
+    assert(
+      slugifyCwd('/Users/david/Documents/DevTrace') === '-Users-david-Documents-DevTrace',
+      'slugifyCwd should replace / with - for a plain path'
+    );
+    assert(
+      slugifyCwd('/Users/david/Desktop/claude_maxxing') === '-Users-david-Desktop-claude-maxxing',
+      'slugifyCwd should replace underscores with - (verified empirically)'
+    );
+    assert(
+      slugifyCwd('/Users/david/Documents/orbit/.claude/worktrees/ux-overhaul') ===
+        '-Users-david-Documents-orbit--claude-worktrees-ux-overhaul',
+      'slugifyCwd should replace . with - too, producing -- at a /. boundary (verified empirically)'
+    );
+    console.log('✅ slugifyCwd verified against empirically-observed real transcript directory names.');
+
+    console.log('🏃 [T0.4] Testing ClaudeCaptureSource prompt extraction...');
+    cleanClaudeFixtures();
+    const repoACwd = '/fixture/repo-a';
+    const repoBCwd = '/fixture/repo-b';
+    const repoADir = path.join(CLAUDE_FIXTURE_DIR, slugifyCwd(repoACwd));
+    const repoBDir = path.join(CLAUDE_FIXTURE_DIR, slugifyCwd(repoBCwd));
+
+    // Older session for repo A (should be superseded by the newer one below).
+    writeClaudeTranscript(path.join(repoADir, 'session-old.jsonl'), {
+      sessionId: 'session-old',
+      userPrompt: 'An older prompt that should not win.',
+      model: 'claude-opus-4-7',
+      timestampBase: Date.now() - 60_000
+    });
+    // Newest session for repo A: this is the one extraction should return.
+    writeClaudeTranscript(path.join(repoADir, 'session-new.jsonl'), {
+      sessionId: 'session-new',
+      userPrompt: 'Implement the retro-scan MVP for repo A.',
+      model: 'claude-sonnet-5',
+      timestampBase: Date.now()
+    });
+
+    const sourceA = new ClaudeCaptureSource(CLAUDE_FIXTURE_DIR);
+    const resultA = sourceA.getLatestPrompt(repoACwd);
+    assert(resultA !== null, 'Expected a prompt result for repo A');
+    assert(
+      resultA!.promptText === 'Implement the retro-scan MVP for repo A.',
+      `Expected newest-session prompt text, got: ${resultA?.promptText}`
+    );
+    assert(resultA!.model === 'claude-sonnet-5', `Expected model claude-sonnet-5, got ${resultA?.model}`);
+    assert(resultA!.sessionId === 'session-new', `Expected sessionId session-new, got ${resultA?.sessionId}`);
+    console.log('✅ Correct prompt/model/session extraction from newest fixture transcript.');
+
+    console.log('🏃 [T0.4] Testing repo correlation (two project dirs, only matching cwd used)...');
+    writeClaudeTranscript(path.join(repoBDir, 'session-b.jsonl'), {
+      sessionId: 'session-b',
+      userPrompt: 'This prompt belongs to a completely different repo.',
+      model: 'claude-opus-4-7',
+      timestampBase: Date.now() + 120_000 // even newer than repo A's, but must not leak across repos
+    });
+
+    const resultAAfterB = sourceA.getLatestPrompt(repoACwd);
+    assert(resultAAfterB !== null, 'Expected repo A result to still resolve after repo B fixture added');
+    assert(
+      resultAAfterB!.promptText === 'Implement the retro-scan MVP for repo A.',
+      'Repo A extraction must not be contaminated by repo B\'s newer transcript (cross-project contamination regression test)'
+    );
+
+    const resultB = sourceA.getLatestPrompt(repoBCwd);
+    assert(resultB !== null, 'Expected a prompt result for repo B');
+    assert(
+      resultB!.promptText === 'This prompt belongs to a completely different repo.',
+      `Expected repo B prompt text, got: ${resultB?.promptText}`
+    );
+    console.log('✅ Repo correlation verified: each cwd only sees its own slugified project dir.');
+
+    console.log('🏃 [T0.4] Testing malformed-line tolerance...');
+    const repoCCwd = '/fixture/repo-c';
+    const repoCDir = path.join(CLAUDE_FIXTURE_DIR, slugifyCwd(repoCCwd));
+    fs.mkdirSync(repoCDir, { recursive: true });
+    const malformedContent = [
+      '{not valid json at all',
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'Valid prompt despite neighbors.' }, sessionId: 'session-c', timestamp: new Date().toISOString() }),
+      '',
+      '   ',
+      '{"type":"assistant","message":{"model":"claude-sonnet-5"',  // truncated/malformed
+    ].join('\n') + '\n';
+    fs.writeFileSync(path.join(repoCDir, 'session-c.jsonl'), malformedContent);
+
+    const resultC = sourceA.getLatestPrompt(repoCCwd);
+    assert(resultC !== null, 'Expected malformed-line-tolerant parse to still find the valid prompt');
+    assert(
+      resultC!.promptText === 'Valid prompt despite neighbors.',
+      `Expected valid prompt extracted despite malformed neighboring lines, got: ${resultC?.promptText}`
+    );
+    console.log('✅ Malformed JSONL lines are skipped, not fatal.');
+
+    console.log('🏃 [T0.4] Testing absent-dir -> null...');
+    const resultMissing = sourceA.getLatestPrompt('/fixture/repo-does-not-exist');
+    assert(resultMissing === null, 'Expected null when the project directory does not exist');
+
+    const sourceMissingBase = new ClaudeCaptureSource(path.join(CLAUDE_FIXTURE_DIR, 'nonexistent-base'));
+    const resultMissingBase = sourceMissingBase.getLatestPrompt(repoACwd);
+    assert(resultMissingBase === null, 'Expected null when the base directory itself does not exist');
+    console.log('✅ Absent project/base directory gracefully returns null.');
+
+    cleanClaudeFixtures();
+    console.log('✅ [T0.4] Claude Code capture verified (fixture-driven, no real home-dir access).');
+    // =========================== end T0.4 block ===========================
+
     console.log('\n🎉 ALL TESTS PASSED SUCCESSFULLY! 100% of integration checks validated.');
   } catch (error) {
     console.error(`\n❌ TEST FAILURE: ${(error as Error).message}`);
     process.exit(1);
   } finally {
     cleanTestRepo();
+    cleanClaudeFixtures();
   }
 }
 
