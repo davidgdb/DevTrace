@@ -3,11 +3,10 @@
 **Know what your AI code actually costs you.** DevTrace is a local-first CLI that scans your git history and tells you what share of your codebase is AI-authored — and how much of it actually survived.
 
 ```bash
-# coming soon (not yet published to npm)
 npx @devtrace-ai/cli init
 ```
 
-**Works today, from source:**
+Or from source:
 
 ```bash
 git clone https://github.com/davidgdb/DevTrace.git devtrace
