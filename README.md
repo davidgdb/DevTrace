@@ -6,6 +6,8 @@
 npx @devtrace-ai/cli init
 ```
 
+![devtrace init scanning a repo and revealing AI code survival numbers](https://raw.githubusercontent.com/davidgdb/DevTrace/main/assets/devtrace-init.gif)
+
 Or from source:
 
 ```bash
