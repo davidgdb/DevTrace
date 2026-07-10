@@ -20,7 +20,7 @@
     "postbuild": "node -e \"require('fs').chmodSync('dist/index.js', 0o755)\"",
     "prepare": "npm run build",
     "trace": "node dist/index.js",
-    "test": "node dist/tests/index.js"
+    "test": "node --test dist/tests/*.test.js"
   },
   "dependencies": {},
   "devDependencies": {
