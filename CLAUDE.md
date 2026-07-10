@@ -46,5 +46,6 @@ stays on disk in `.devtrace/`.
 
 ## State
 
-Phase 1 complete. npm publish pending — blocked on `devtrace-ai` org creation.
+Phase 1 complete. `@devtrace-ai/cli@1.0.0` published to npm (2026-07-10);
+`npx @devtrace-ai/cli init` verified against the public registry.
 Launch checklist: `docs/launch/launch-checklist.md`.
