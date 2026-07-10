@@ -1,175 +1,92 @@
-# DevTrace-AI 🚀
+# DevTrace
 
-[![TypeScript](https://img.shields.io/badge/Language-TypeScript-blue.svg?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
-[![Zero-Dependencies](https://img.shields.io/badge/Dependencies-Zero-green.svg?style=flat-square)](https://www.npmjs.com/)
-[![Build-Status](https://img.shields.io/badge/Build-Passing-brightgreen.svg?style=flat-square)]()
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
+**Know what your AI code actually costs you.** DevTrace is a local-first CLI that scans your git history and tells you what share of your codebase is AI-authored — and how much of it actually survived.
 
-**DevTrace-AI** is an empirical developer-AI interaction telemetry framework. Written in strict, zero-dependency TypeScript, it captures, processes, and exports structured developer activity logs. Designed specifically for academic research in Human-AI Software Engineering (SWE-AI), it provides researchers with granular metrics on code complexity, LLM model attributes, correctness ratings, and longitudinal code survival rates—all without interrupting local IDE developer workflows.
-
----
-
-## 📖 The Problem & The Solution
-
-### The Empirical Telemetry Gap
-As AI coding assistants (like Cursor, Claude Code, and GitHub Copilot) become standard in developer environments, software engineering researchers face a major challenge: **the lack of granular, high-fidelity empirical datasets mapping human-AI collaboration.** Traditional Git commit histories lose the prompt payloads, the specific LLM models utilized, the developer's qualitative rating of the AI's output, and whether the code compiled or passed tests immediately after the interaction. 
-
-Existing solutions either require heavy IDE plugins, disrupt flow with invasive popups, or execute unsafe scripts that introduce Remote Code Execution (RCE) vectors when checking out untrusted repositories.
-
-### The DevTrace-AI Solution
-DevTrace-AI acts as a silent, background telemetry harness. Intercepting workspace state snapshots right before and after developer interactions, it aggregates Git histories, SQLite-based chat states, and local test results into a transaction-safe local JSONL database. 
-
-```
-                       [ DevTrace-AI CLI ]
-                      /                  \
-        [ Developer Commit ]         [ State Scraping ]
-                |                            |
-       (Post-Commit Hook)             - Claude Code JSON
-                |                     - Cursor SQLite DB
-        [ Safe Test Runner ]
-                |
-        (Trust Gated Exec) ----> [ Local JSONL Log ] ---> [ CSV Export ]
-                                                          [ Churn/Survival ]
-```
-
----
-
-## 🌟 Key Features
-
-* **Zero-Delay Background Hooking**: Installs non-blocking Git `post-commit` hooks that run asynchronously in a detached background subshell, keeping your terminal and Git GUI clients completely responsive.
-* **Resilient State Scraping**: Extracts prompts and chat history directly from Claude Code's flat JSON logs and Cursor's global storage SQLite database. Automatically falls back to binary regex-based JSON scanners if SQLite command-line tools are missing.
-* **Workspace Trust Gating**: Secures the host machine from RCE. Telemetry will not execute potentially malicious test suites (`npm test`, `pytest`, `cargo test`) in a cloned repository unless explicitly trusted via `devtrace trust`.
-* **PID-Aware Transaction Locking**: Prevents database corruption during concurrent hook executions and manual annotations using a cooperative lock file backed by process health checks (PID validation) and non-blocking sync sleep.
-* **Longitudinal Churn & Survival Metrics**: Traces code evolution over time via programmatic `git blame` scans, calculating exactly how much AI-generated code survives across subsequent commits.
-* **Spreadsheet-Safe Data Exports**: Exports records to a standard CSV format with localized macro-injection filters (protecting against `=`, `+`, `-`, `@` formulas in string columns).
-* **Academic Research Pack**: Includes a ready-to-use Python Pandas loader script for data science workflows.
-
----
-
-## 🛠️ Installation & Setup
-
-1. **Clone and Install Dependencies**:
-   ```bash
-   git clone git@github.com:davidgdb/DevTrace.git
-   cd DevTrace
-   npm install
-   ```
-
-2. **Compile TypeScript Code**:
-   ```bash
-   npm run build
-   ```
-
-3. **Verify the Integration Test Suite**:
-   ```bash
-   npm test
-   ```
-
----
-
-## 🚀 CLI Commands & Usage
-
-DevTrace-AI provides a command-line interface to register hooks, trust projects, capture developer annotations, and perform analytical operations.
-
-### 1. Initialize Git Telemetry Hook
-To start tracking telemetry on your project repository:
 ```bash
-node dist/index.js hook install
+# coming soon (not yet published to npm)
+npx @devtrace-ai/cli init
 ```
-*This installs a local Git `post-commit` hook that executes DevTrace-AI in the background after every commit.*
 
-### 2. Workspace Trust Controls (Security)
-By default, DevTrace-AI skips test suite execution on new workspaces to prevent remote code execution. Enable test runner execution by marking the workspace as trusted:
+**Works today, from source:**
+
 ```bash
-# Trust the current directory
-node dist/index.js trust
-
-# Untrust the current directory
-node dist/index.js untrust
+git clone https://github.com/devtrace-ai/cli.git devtrace
+cd devtrace
+npm install
+npm run build
+node dist/index.js init
 ```
 
-### 3. Record Interactive Annotations
-After committing AI-generated code, capture qualitative metrics using interactive CLI prompts (supporting Likert rating scales, complexity menus, and LLM model attributes):
-```bash
-node dist/index.js annotate
-```
-Alternatively, bypass the interactive prompt by using quick CLI flags:
-```bash
-node dist/index.js annotate \
-  --correctness 5 \
-  --completeness 4 \
-  --effort 5 \
-  --complexity medium \
-  --model "Claude 3.5 Sonnet"
-```
+`init` installs a git post-commit hook for forward capture, then retro-scans your last 90 days of commit history and shows you the reveal box below in seconds. Nothing leaves your machine.
 
-### 4. Check Current Status
-Verify local storage state, git configurations, and workspace trust status:
-```bash
-node dist/index.js status
+## The reveal
+
+```
+┌─ Your AI code, last 90 days ─────────────────────────
+│   AI-authored commits:        42  (31% of 134 commits)
+│   AI lines still at HEAD:      68%  ← lines still attributed to their original commit at HEAD
+│   Human lines still at HEAD:   81%
+│   By tool:
+│      Claude       71% survival  (28 commits)
+│      Cursor        52% survival  (14 commits, 3 unknown)
+│   AI lines rewritten since:    ~1,204
+└──────────────────────────────────────────────────────────────
+  → devtrace status         see traced session count
+  → devtrace report         full breakdown (DEVTRACE_LOG.md)
+  → devtrace churn          re-run windowed survival later
 ```
 
-### 5. Calculate Code Churn & Survival
-Scan the repository with Git blame analytics to track the survival rate of the code:
-```bash
-node dist/index.js churn
-```
+Numbers above are illustrative, not sample data from a real run.
 
-### 6. Export for Statistical Software (R/Python)
-Generate a clean, structured CSV format of the local session logs:
-```bash
-node dist/index.js export
-```
-*The output CSV is written to `.devtrace/sessions.csv`.*
+## How detection works
 
----
+DevTrace is trailer-first: it only claims high confidence when git gives it hard evidence, and says so honestly when it doesn't.
 
-## 📊 Academic Research Integration
+| Tier | Meaning | Confidence | Basis |
+|---|---|---|---|
+| 1 — Confirmed | Commit trailer / co-author line (e.g. `Claude`, `Cursor`, `Copilot-Agent-Logs-Url`) | 0.95 | Fact, not inference |
+| 2 — Corroborated | Reserved for future hook/OTel-instrumented capture | — | Not implemented yet |
+| 3 — Heuristic | Commit velocity (<45s after parent, >20 lines) or greenfield diff shape (150+ insertions, 0 deletions) | capped at 0.5, labeled `unknown-ai` | Weak prior, never proof |
+| 0 — Unknown | No signal either way | 0.3 | Honest "we don't know" — never fabricated as human |
 
-### Data Science Load Script (Pandas)
-Academic researchers can import the generated JSONL database directly into a Pandas DataFrame using the provided Python utility script:
+**Limits, honestly stated:** tools that don't leave a commit trailer (Copilot in most default configurations, plain inline completions, etc.) are nearly invisible to git-history analysis — DevTrace can only see what git records. Tier 3 heuristics are weak statistical priors that can misfire on `--amend`, squashes, rebases, or vendored code drops; they are never presented as certainty.
 
-```python
-# Location: scripts/load_devtrace.py
-import pandas as pd
-from scripts.load_devtrace import load_sessions_jsonl
+## Privacy
 
-# Load and automatically flatten nested data columns from the database directory
-df = load_sessions_jsonl(".devtrace")
-print(df.head())
-```
+100% local. All session data is stored as JSONL on your own disk (`.devtrace/` by default). No network calls, no telemetry, no accounts. Only commit metadata (hashes, diff stats, timestamps, detected tool/confidence) is captured — never your source code or prompt content unless you explicitly annotate a session with it.
 
-### Export Schema Definitions
+## Commands
 
-| Column Name | Data Type | Description |
-| :--- | :--- | :--- |
-| `id` | String | Unique UUID for the developer interaction session |
-| `timestamp` | String (ISO) | Precise date and time of the event |
-| `commitHash` | String (40-char) | The SHA-1 hash of the generated commit |
-| `parentCommitHash`| String (40-char) | The SHA-1 hash of the parent commit |
-| `aiTool` | String | Classified AI generator tool (`cursor`, `claude-code`, `copilot`, `none`) |
-| `filesChanged` | Integer | Total count of modified/added files |
-| `netLines` | Integer | Net code changes (`insertions - deletions`) |
-| `changeType` | String | Semantic classification (`feature`, `bugfix`, `refactor`, `test`, `docs`) |
-| `correctness` | Integer (1-5) | Likert scale rating of the generated code correctness |
-| `survivalRate` | Float (0.0-1.0) | Ratio of AI lines surviving in the current HEAD branch |
-| `notes` | String | Qualitative developer observations |
+| Command | What it does |
+|---|---|
+| `devtrace init` | Install the git hook, write default config, run the retroactive scan |
+| `devtrace scan [--fast] [--since <n>d]` | Re-run the retroactive scan only. `--fast` skips the git-blame survival pass (numstat-only); `--since 30d` narrows the window (default 90 days) |
+| `devtrace status` | Show trust state, hook status, and traced session count (also the default with no subcommand) |
+| `devtrace report` | Force-rebuild `DEVTRACE_LOG.md` |
+| `devtrace churn` | Retroactively recompute code survival rates via `git blame` |
+| `devtrace export` | Export the session dataset to CSV (injection-sanitized) |
+| `devtrace annotate [--id <id>] [--correctness N] [--completeness N] [--effort N] [--prompt ...] [--notes ...] [--model ...] [--complexity ...]` | Rate/annotate the last session, or mark it human-only |
+| `devtrace trust` / `devtrace untrust` | Allow or block this workspace from running its configured test command on commit |
+| `devtrace uninstall` | Remove the post-commit hook |
 
----
+## Status
 
-## 🛡️ Security & Auditing Model
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Node](https://img.shields.io/badge/node-%3E%3D18-brightgreen)
+![tests](https://img.shields.io/badge/tests-node--test-lightgrey)
 
-* **Remote Code Execution (RCE) Guard**: A major vulnerability in git hooks is executing scripts defined in an untrusted repo. DevTrace-AI uses a Global Config whitelist stored outside the repository directory. No test runner commands are executed unless the workspace directory is whitelisted via `devtrace trust`.
-* **Cooperative Lock Recovery**: Under concurrent write conditions, if a lock file is abandoned (e.g. process termination), DevTrace checks the holding process's PID. If the process is dead, the stale lock is automatically purged. To avoid TOCTOU races, lock files that are empty but modified within a 5-second window are protected to allow the writer process to write its PID.
-* **Detached Subshell Execution**: Background hooks run via `(...) > /dev/null 2>&1 </dev/null &`. This redirects all file descriptors, ensuring Git client commands finish instantly without hanging on open stdout/stderr streams.
-* **Sanitized CSV Outputs**: To prevent CSV formula injection attacks (e.g., executing shell scripts through spreadsheet formulas), DevTrace automatically prepends a single quote `'` to any string field starting with `=, +, -, @` before generating the CSV dataset.
-* **macOS GUI Git Clients Warning**: Git GUI clients (VS Code, GitKraken, Sourcetree) do not run in interactive shells, meaning node managers like `nvm` or `fnm` are not on their `$PATH`. Because the post-commit hook redirects standard error to `/dev/null`, the hook will fail silently if `node` is not in the GUI's path. To resolve this, symlink your node binary to a standard system path:
-  ```bash
-  sudo ln -s $(which node) /usr/local/bin/node
-  ```
+Zero runtime dependencies. Not yet published to npm.
 
----
+## Roadmap (planned, not yet built)
 
-## 📜 License
+- Shareable scorecard card (image/link export of your reveal box)
+- 30-day windowed survival (currently only "still at HEAD" is measured; 1/7/30-day windows are placeholders)
+- Team dashboard across multiple repos/contributors
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+## Contributing
+
+Issues and PRs welcome. Build with `npm run build`, test with `npm test` (`node --test`). No dependencies to keep the CLI auditable — please keep it that way.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
