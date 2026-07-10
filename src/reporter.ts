@@ -74,8 +74,8 @@ export class ReportGenerator {
     md += `\n`;
 
     md += `## 📜 Traced Sessions Log\n\n`;
-    md += `| Timestamp | Branch | Tool | Change Type | Lines | Tests | Correctness | Survival |\n`;
-    md += `| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |\n`;
+    md += `| Timestamp | Branch | Tool | Change Type | Lines | Tests | Correctness | Survival (HEAD) | Survival (30d) |\n`;
+    md += `| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: |\n`;
 
     // Show latest 15 sessions for readability
     const recentSessions = [...sessions].reverse().slice(0, 15);
@@ -83,7 +83,7 @@ export class ReportGenerator {
       const time = s.timestamp.substring(11, 16);
       const date = s.timestamp.substring(5, 10);
       const delta = `+${s.diff.totalInsertions}/-${s.diff.totalDeletions}`;
-      
+
       let testStatus = '—';
       if (s.testResult) {
         testStatus = s.testResult.exitCode === 0 ? '✅ Pass' : '❌ Fail';
@@ -92,7 +92,15 @@ export class ReportGenerator {
       const correctness = s.annotation && s.annotation.correctness ? `${s.annotation.correctness}/5` : '—';
       const survival = s.churn && s.churn.survivalRate !== undefined ? `${(s.churn.survivalRate * 100).toFixed(0)}%` : '—';
 
-      md += `| ${date} ${time} | \`${s.branchName}\` | \`${s.aiTool}\` | \`${s.changeType}\` | ${delta} | ${testStatus} | ${correctness} | ${survival} |\n`;
+      let survival30d = '—';
+      const w = s.churn?.survival30d;
+      if (w) {
+        if (w.status === 'measured') survival30d = `${(w.rate * 100).toFixed(0)}%`;
+        else if (w.status === 'window-open') survival30d = 'window open';
+        else survival30d = 'unknown';
+      }
+
+      md += `| ${date} ${time} | \`${s.branchName}\` | \`${s.aiTool}\` | \`${s.changeType}\` | ${delta} | ${testStatus} | ${correctness} | ${survival} | ${survival30d} |\n`;
     }
 
     fs.writeFileSync(reportPath, md, 'utf8');
