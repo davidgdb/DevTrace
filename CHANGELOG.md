@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Public methodology page (`docs/research/`) served via GitHub Pages — RESEARCH.md
   repurposed as the launch credibility asset, updated to the shipped tier system and
   tri-state windowed survival, with runnable CSV analysis recipes
-- Launch prep: own-repo survival numbers recorded in `docs/launch/own-repo-numbers.md`
+- Launch prep: own-repo survival numbers recorded (tracked privately, outside this repo)
 
 ## [1.0.0] - 2026-07-10
 

@@ -4,4 +4,3 @@ theme: jekyll-theme-minimal
 # Internal planning docs live in this folder but are not part of the public site.
 exclude:
   - plans
-  - launch

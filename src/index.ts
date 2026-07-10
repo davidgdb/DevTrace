@@ -56,7 +56,7 @@ function readClaudeSettingsForSummary(): Record<string, unknown> {
 /**
  * Runs the retroactive scan (Pass 1 classification + optional Pass 2 survival), dedupes
  * against sessions already in the store, batch-writes new sessions, and prints the reveal box.
- * See docs/plans/04-architecture-audit-build-plan.md §2.3 and 02-product-gtm-plan.md §3 Step 2.
+ * See docs/plans/04-architecture-audit-build-plan.md §2.3.
  */
 async function runRetroScan(cwd: string, opts: { fast: boolean; since: string }): Promise<void> {
   const config = ConfigManager.loadConfig(cwd);

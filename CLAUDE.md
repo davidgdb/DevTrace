@@ -33,9 +33,9 @@ stays on disk in `.devtrace/`.
 
 ## Source of truth
 
-- `docs/plans/` — product and engineering plans (master plan, architecture audit)
-- `docs/launch/` — GTM assets (Show HN, Reddit, Product Hunt, launch checklist)
+- `docs/plans/` — engineering plans (capture research, architecture audit)
 - `RESEARCH.md` — detection/survival methodology
+- Product/GTM planning docs are kept outside this repo (private, local-only)
 
 ## Conventions
 
@@ -48,4 +48,4 @@ stays on disk in `.devtrace/`.
 
 Phase 1 complete. `@devtrace-ai/cli@1.0.0` published to npm (2026-07-10);
 `npx @devtrace-ai/cli init` verified against the public registry.
-Launch checklist: `docs/launch/launch-checklist.md`.
+Launch checklist lives outside this repo (private, local-only).
