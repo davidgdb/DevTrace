@@ -88,9 +88,21 @@ export interface GlobalConfig {
 }
 
 export class GlobalConfigManager {
-  private static getGlobalConfigPath(): string {
+  /**
+   * Resolves the directory used for global (cross-project) DevTrace state.
+   * Honors DEVTRACE_HOME as an override so tests (and users who want an
+   * isolated config) never touch the real ~/.devtrace.
+   */
+  private static getGlobalConfigDir(): string {
+    if (process.env.DEVTRACE_HOME) {
+      return process.env.DEVTRACE_HOME;
+    }
     const homeDir = process.env.HOME || process.env.USERPROFILE || '';
-    return path.join(homeDir, '.devtrace', 'global_config.json');
+    return path.join(homeDir, '.devtrace');
+  }
+
+  private static getGlobalConfigPath(): string {
+    return path.join(this.getGlobalConfigDir(), 'global_config.json');
   }
 
   static load(): GlobalConfig {
