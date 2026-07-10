@@ -31,6 +31,20 @@ export type AITool =
 /** Capture origin */
 export type CaptureMode = 'auto-hook' | 'manual' | 'retro-scan';
 
+/**
+ * Windowed 30-day survival for a commit — honest tri-state instead of a fabricated boolean.
+ * - 'measured': the commit is old enough (>=30d) that a boundary commit exists; `rate` is the
+ *   insertion-weighted survival ratio (0-1) at the commit closest to C+30 days.
+ * - 'window-open': the commit is younger than 30 days — there is no 30-day-later boundary yet,
+ *   so windowed survival cannot be measured. This must never be reported as `false`/0.
+ * - 'unknown': the commit qualified for measurement but was skipped (size guard, time budget,
+ *   or blame failure on the boundary commit) — distinct from a genuine 0% survival rate.
+ */
+export type Survival30d =
+  | { status: 'measured'; rate: number }
+  | { status: 'window-open' }
+  | { status: 'unknown' };
+
 /** Fine-grained diff metrics per file */
 export interface FileDiff {
   path: string;
@@ -116,11 +130,12 @@ export interface TraceSession {
 
   // Longitudinal churn tracking (populated asynchronously by `devtrace churn`)
   churn?: {
-    modifiedWithin1Day: boolean;
-    modifiedWithin7Days: boolean;
-    modifiedWithin30Days: boolean;
-    linesReverted: number;    // how many of the original insertions were deleted
-    survivalRate: number;     // 0-1, % of inserted lines still present
+    linesReverted: number;    // how many of the original insertions were deleted (at HEAD)
+    survivalRate: number;     // 0-1, % of inserted lines still present at HEAD
+
+    // Windowed 30-day survival: honest window-open/unknown semantics instead of fabricated
+    // thresholds. See docs/plans/04-architecture-audit-build-plan.md §Phase 1 risk #2.
+    survival30d?: Survival30d;
   };
 }
 
